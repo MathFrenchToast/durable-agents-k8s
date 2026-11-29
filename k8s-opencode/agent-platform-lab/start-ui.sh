@@ -85,13 +85,14 @@ export APP_CHAPEAU_PORT="$CHOSEN_PORT"
 
 if [[ "$BACKGROUND_MODE" -eq 1 ]]; then
   echo "==> Starting App Chapeau in background on http://localhost:$CHOSEN_PORT (logs: $LOG_FILE)..."
-  nohup "$VENV_DIR/bin/uvicorn" app_chapeau.main:app \
+  setsid "$VENV_DIR/bin/uvicorn" app_chapeau.main:app \
     --app-dir "$ROOT" \
     --reload \
     --reload-dir "$ROOT/app_chapeau" \
     --host 0.0.0.0 \
-    --port "$CHOSEN_PORT" > "$LOG_FILE" 2>&1 &
+    --port "$CHOSEN_PORT" </dev/null > "$LOG_FILE" 2>&1 &
   APP_PID=$!
+  disown "$APP_PID" 2>/dev/null || true
   echo "$APP_PID" > "$PID_FILE"
   for _ in {1..25}; do
     if curl -sf "http://127.0.0.1:$CHOSEN_PORT/api/docs" >/dev/null 2>&1; then

@@ -10,7 +10,17 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
 export KUBECONFIG="$ROOT/.private/kubeconfig"
-source "$ROOT/infra/lab.env"
+if [[ -f "$ROOT/infra/lab.env" ]]; then
+  source "$ROOT/infra/lab.env"
+elif [[ -f "$ROOT/infra/lab.env.example" ]]; then
+  source "$ROOT/infra/lab.env.example"
+fi
+
+LAB_NAME="${LAB_NAME:-agentlab}"
+LIBVIRT_NET="${LIBVIRT_NET:-${NETWORK:-agentlab-net}}"
+SERVER_NAME="${SERVER_NAME:-${LAB_NAME}-server}"
+WORKER_NAME="${WORKER_NAME:-${LAB_NAME}-worker}"
+SERVER_IP="${SERVER_IP:-192.168.124.10}"
 
 SERVER_ONLY=false
 if [[ "${1:-}" == "--server-only" ]]; then

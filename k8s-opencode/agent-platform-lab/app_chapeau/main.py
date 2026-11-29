@@ -1676,8 +1676,9 @@ def serve_ui():
 
     .layout {
       display: grid;
-      grid-template-columns: 330px 1fr;
+      grid-template-columns: 310px 1fr;
       flex: 1;
+      min-height: 0;
       overflow: hidden;
     }
 
@@ -1687,6 +1688,7 @@ def serve_ui():
       display: flex;
       flex-direction: column;
       border-right: 1px solid #334155;
+      min-height: 0;
       overflow: hidden;
     }
     .sidebar-header {
@@ -1738,49 +1740,55 @@ def serve_ui():
     .main-pane {
       display: flex;
       flex-direction: column;
+      min-height: 0;
       overflow: hidden;
       background: #f1f5f9;
     }
     .agent-header {
       background: white;
-      padding: 12px 18px;
+      padding: 9px 16px;
       border-bottom: 1px solid var(--border);
       display: flex;
       justify-content: space-between;
       align-items: center;
       flex-wrap: wrap;
-      gap: 12px;
+      gap: 8px;
+      flex-shrink: 0;
     }
     .agent-meta-bar {
       background: #f8fafc;
-      padding: 8px 18px;
+      padding: 6px 16px;
       border-bottom: 1px solid var(--border);
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 12px;
+      font-size: 11.5px;
       color: #334155;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px;
+      flex-shrink: 0;
     }
     .workspace-split {
       display: grid;
-      grid-template-columns: 1fr 390px;
+      grid-template-columns: 1fr 370px;
       flex: 1;
+      min-height: 0;
       overflow: hidden;
     }
 
     .feed-column {
       display: flex;
       flex-direction: column;
+      min-height: 0;
       overflow: hidden;
       border-right: 1px solid var(--border);
       background: #f8fafc;
     }
     .feed-scroll {
       flex: 1;
+      min-height: 0;
       overflow-y: auto;
-      padding: 16px 18px;
+      padding: 12px 16px;
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -1846,8 +1854,9 @@ def serve_ui():
 
     .composer {
       background: white;
-      border-top: 1px solid var(--border);
-      padding: 12px 18px;
+      border-top: 2px solid #cbd5e1;
+      padding: 10px 16px;
+      flex-shrink: 0;
     }
     .preset-row {
       display: flex;
@@ -1994,26 +2003,26 @@ def serve_ui():
     .lifecycle-bar {
       background: #f8fafc;
       border-bottom: 1px solid var(--border);
-      padding: 8px 20px;
+      padding: 6px 16px;
       display: grid;
       grid-template-columns: repeat(4, 1fr);
-      gap: 10px;
+      gap: 8px;
+      flex-shrink: 0;
     }
     .lc-step {
       border: 1px solid #cbd5e1;
       background: white;
       border-radius: 7px;
-      padding: 7px 10px;
-      font-size: 11px;
+      padding: 6px 9px;
+      font-size: 10.5px;
+      line-height: 1.35;
       color: #475569;
       transition: all 0.2s;
       position: relative;
     }
-    .lc-step strong {
-      display: block;
-      font-size: 11.5px;
+    .lc-step > div:first-child strong {
+      font-size: 11px;
       color: #0f172a;
-      margin-bottom: 3px;
     }
     .lc-step.active-hibernated {
       border: 2px solid #475569;

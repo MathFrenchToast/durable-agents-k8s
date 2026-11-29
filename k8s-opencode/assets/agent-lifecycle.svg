@@ -1,0 +1,217 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 820" width="1440" height="820" role="img" aria-labelledby="title desc">
+  <title id="title">Cycle de vie d'un agent IA durable sur Kubernetes</title>
+  <desc id="desc">Machine à états d'un agent OpenCode v2 sur Kubernetes avec hibernation (0/1), réveil (0 vers 1), exécution (1/1), validation humaine HITL (0/1) et cooldown IDLE avec snapshots.</desc>
+
+  <defs>
+    <style>
+      .bg { fill: #ffffff; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif; font-size: 26px; font-weight: 800; fill: #0f172a; letter-spacing: -0.4px; }
+      .subtitle { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif; font-size: 14.5px; font-weight: 500; fill: #64748b; }
+      .node-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif; font-size: 18px; font-weight: 800; letter-spacing: 0.2px; }
+      .node-sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 500; fill: #475569; }
+      .pill-text { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 700; }
+      .edge-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 700; fill: #1e293b; }
+      .edge-sub { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 500; fill: #475569; }
+      .zone-label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 0.9px; text-transform: uppercase; }
+      .legend-text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 500; fill: #475569; }
+    </style>
+
+    <!-- Soft card shadow -->
+    <filter id="cardShadow" x="-8%" y="-12%" width="116%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.07"/>
+    </filter>
+
+    <!-- Rounded card clip paths so top accent stripes follow corners seamlessly -->
+    <clipPath id="clip-hibernated"><rect x="210" y="335" width="240" height="110" rx="14"/></clipPath>
+    <clipPath id="clip-waking"><rect x="630" y="335" width="250" height="110" rx="14"/></clipPath>
+    <clipPath id="clip-working"><rect x="1090" y="335" width="290" height="110" rx="14"/></clipPath>
+    <clipPath id="clip-hitl"><rect x="605" y="132" width="295" height="92" rx="14"/></clipPath>
+    <clipPath id="clip-idle"><rect x="605" y="594" width="295" height="98" rx="14"/></clipPath>
+
+    <!-- Arrow markers -->
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#15803d"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#d97706"/>
+    </marker>
+    <marker id="arrow-sky" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#dc2626"/>
+    </marker>
+  </defs>
+
+  <!-- Clean white background with subtle frame -->
+  <rect class="bg" x="0" y="0" width="1440" height="820" rx="16"/>
+  <rect x="20" y="20" width="1400" height="780" rx="14" fill="#fafbfc" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="52" y="64" class="title">Cycle de vie d'un agent IA durable sur Kubernetes</text>
+  <text x="52" y="88" class="subtitle">Scale-to-Zero (0 ↔ 1) · Volume persistant Longhorn (ReadWriteOncePod) · Validation humaine (HITL) · Snapshots hors-ligne</text>
+
+  <!-- Subtle zone guides -->
+  <!-- Top lane: HITL -->
+  <rect x="520" y="106" width="465" height="128" rx="12" fill="#fffbeb" fill-opacity="0.45" stroke="#fde68a" stroke-width="1" stroke-dasharray="5 5"/>
+  <text x="536" y="125" class="zone-label" fill="#b45309">Boucle Validation Humaine (HITL)</text>
+
+  <!-- Bottom lane: Cooldown / Idle -->
+  <rect x="520" y="558" width="465" height="148" rx="12" fill="#f0f9ff" fill-opacity="0.55" stroke="#bae6fd" stroke-width="1" stroke-dasharray="5 5"/>
+  <text x="536" y="578" class="zone-label" fill="#0369a1">Boucle Inactivité &amp; Snapshot</text>
+
+  <!-- ====================================================================== -->
+  <!-- TRANSITIONS                                                            -->
+  <!-- ====================================================================== -->
+
+  <!-- 1. [*] -> HIBERNATED -->
+  <circle cx="78" cy="390" r="11" fill="#0f172a"/>
+  <circle cx="78" cy="390" r="16" fill="none" stroke="#94a3b8" stroke-width="1.5"/>
+  <path d="M 96 390 L 204 390" fill="none" stroke="#475569" stroke-width="2.2" marker-end="url(#arrow-slate)"/>
+  <text x="148" y="366" text-anchor="middle" class="edge-title">Déploiement YAML</text>
+  <text x="148" y="382" text-anchor="middle" class="edge-sub">replicas = 0</text>
+
+  <!-- 2. HIBERNATED -> WAKING -->
+  <path d="M 450 390 L 622 390" fill="none" stroke="#4f46e5" stroke-width="2.5" marker-end="url(#arrow-indigo)"/>
+  <rect x="466" y="352" width="142" height="32" rx="6" fill="#fafbfc"/>
+  <text x="537" y="366" text-anchor="middle" class="edge-title" fill="#3730a3">Appel API /message</text>
+  <text x="537" y="382" text-anchor="middle" class="edge-sub">ou Wake manuel</text>
+
+  <!-- 3. WAKING -> WORKING -->
+  <path d="M 880 390 L 1084 390" fill="none" stroke="#15803d" stroke-width="2.5" marker-end="url(#arrow-green)"/>
+  <rect x="894" y="350" width="176" height="34" rx="6" fill="#fafbfc"/>
+  <text x="982" y="365" text-anchor="middle" class="edge-title" fill="#166534">PVC attaché</text>
+  <text x="982" y="381" text-anchor="middle" class="edge-sub">Lancement opencode run</text>
+
+  <!-- 4. WORKING -> WAITING_HITL -->
+  <path d="M 1235 335 L 1235 190 Q 1235 170 1215 170 L 908 170" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#arrow-amber)"/>
+  <rect x="1032" y="140" width="234" height="50" rx="8" fill="#ffffff" stroke="#fde68a" stroke-width="1.3"/>
+  <text x="1149" y="160" text-anchor="middle" class="edge-title" fill="#b45309">Fin Phase 1 (--agent plan)</text>
+  <text x="1149" y="178" text-anchor="middle" class="edge-sub">Snapshot #1 + Scale 1 → 0</text>
+
+  <!-- 5. WAITING_HITL -> WAKING -->
+  <path d="M 755 224 L 755 328" fill="none" stroke="#4f46e5" stroke-width="2.4" marker-end="url(#arrow-indigo)"/>
+  <rect x="769" y="252" width="226" height="46" rx="7" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.3"/>
+  <text x="882" y="271" text-anchor="middle" class="edge-title" fill="#3730a3">Validation humaine</text>
+  <text x="882" y="288" text-anchor="middle" class="edge-sub">--session &lt;id&gt; --agent build</text>
+
+  <!-- 6. WAITING_HITL -> HIBERNATED -->
+  <path d="M 605 170 L 350 170 Q 330 170 330 190 L 330 328" fill="none" stroke="#dc2626" stroke-width="2.2" stroke-dasharray="6 4" marker-end="url(#arrow-red)"/>
+  <rect x="358" y="155" width="114" height="30" rx="7" fill="#fef2f2" stroke="#fecaca" stroke-width="1.2"/>
+  <text x="415" y="174" text-anchor="middle" class="edge-title" fill="#b91c1c">Rejet humain</text>
+
+  <!-- 7. WAKING -> IDLE -->
+  <path d="M 755 445 L 755 588" fill="none" stroke="#0284c7" stroke-width="2.2" stroke-dasharray="6 4" marker-end="url(#arrow-sky)"/>
+  <rect x="520" y="484" width="222" height="46" rx="7" fill="#ffffff" stroke="#bae6fd" stroke-width="1.3"/>
+  <text x="631" y="503" text-anchor="middle" class="edge-title" fill="#0369a1">Wake manuel</text>
+  <text x="631" y="520" text-anchor="middle" class="edge-sub">Sync initial SQLite + Workspace</text>
+
+  <!-- 8. WORKING -> IDLE -->
+  <path d="M 1275 445 L 1275 645 Q 1275 665 1255 665 L 908 665" fill="none" stroke="#0284c7" stroke-width="2.5" marker-end="url(#arrow-sky)"/>
+  <rect x="1032" y="633" width="268" height="62" rx="8" fill="#ffffff" stroke="#bae6fd" stroke-width="1.3"/>
+  <text x="1166" y="653" text-anchor="middle" class="edge-title" fill="#0369a1">Fin de tâche</text>
+  <text x="1166" y="670" text-anchor="middle" class="edge-sub">Snapshot #1 (Workspace + SQLite)</text>
+  <text x="1166" y="686" text-anchor="middle" class="edge-sub" style="font-size:10.5px;">+ démarrage Timer Cooldown</text>
+
+  <!-- 9. IDLE -> WORKING -->
+  <path d="M 900 618 L 1145 618 Q 1165 618 1165 598 L 1165 452" fill="none" stroke="#15803d" stroke-width="2.4" marker-end="url(#arrow-green)"/>
+  <rect x="1032" y="524" width="144" height="30" rx="7" fill="#f0fdf4" stroke="#86efac" stroke-width="1.3"/>
+  <text x="1104" y="543" text-anchor="middle" class="edge-title" fill="#166534">Nouveau prompt</text>
+
+  <!-- 10. IDLE -> HIBERNATED -->
+  <path d="M 605 642 L 350 642 Q 330 642 330 622 L 330 452" fill="none" stroke="#475569" stroke-width="2.5" marker-end="url(#arrow-slate)"/>
+  <rect x="192" y="616" width="286" height="50" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="335" y="636" text-anchor="middle" class="edge-title" fill="#334155">Expiration idleTimeoutSeconds</text>
+  <text x="335" y="654" text-anchor="middle" class="edge-sub">Snapshot final (preStop) + Scale 1 → 0</text>
+
+  <!-- ====================================================================== -->
+  <!-- STATE CARDS                                                            -->
+  <!-- ====================================================================== -->
+
+  <!-- CARD 1: HIBERNATED (0/1) -->
+  <g filter="url(#cardShadow)">
+    <g clip-path="url(#clip-hibernated)">
+      <rect x="210" y="335" width="240" height="110" fill="#f8fafc"/>
+      <rect x="210" y="335" width="240" height="7" fill="#475569"/>
+    </g>
+    <rect x="210" y="335" width="240" height="110" rx="14" fill="none" stroke="#475569" stroke-width="2.2"/>
+    <rect x="226" y="354" width="112" height="22" rx="11" fill="#e2e8f0"/>
+    <text x="282" y="369" text-anchor="middle" class="pill-text" fill="#334155">0/1 · 0 % CPU</text>
+    <text x="226" y="401" class="node-title" fill="#0f172a">HIBERNATED</text>
+    <text x="226" y="424" class="node-sub">Pod éteint · PVC détaché</text>
+  </g>
+
+  <!-- CARD 2: WAKING (0 -> 1) -->
+  <g filter="url(#cardShadow)">
+    <g clip-path="url(#clip-waking)">
+      <rect x="630" y="335" width="250" height="110" fill="#eef2ff"/>
+      <rect x="630" y="335" width="250" height="7" fill="#4f46e5"/>
+    </g>
+    <rect x="630" y="335" width="250" height="110" rx="14" fill="none" stroke="#4f46e5" stroke-width="2.2"/>
+    <rect x="646" y="354" width="118" height="22" rx="11" fill="#c7d2fe"/>
+    <text x="705" y="369" text-anchor="middle" class="pill-text" fill="#3730a3">SCALE 0 → 1</text>
+    <text x="646" y="401" class="node-title" fill="#312e81">WAKING</text>
+    <text x="646" y="424" class="node-sub">Attachement PVC Longhorn</text>
+  </g>
+
+  <!-- CARD 3: WORKING (1/1) -->
+  <g filter="url(#cardShadow)">
+    <g clip-path="url(#clip-working)">
+      <rect x="1090" y="335" width="290" height="110" fill="#f0fdf4"/>
+      <rect x="1090" y="335" width="290" height="7" fill="#16a34a"/>
+    </g>
+    <rect x="1090" y="335" width="290" height="110" rx="14" fill="none" stroke="#16a34a" stroke-width="2.4"/>
+    <rect x="1106" y="354" width="118" height="22" rx="11" fill="#bbf7d0"/>
+    <text x="1165" y="369" text-anchor="middle" class="pill-text" fill="#166534">1/1 · ACTIF</text>
+    <text x="1106" y="401" class="node-title" fill="#14532d">WORKING</text>
+    <text x="1106" y="424" class="node-sub">Exécution OpenCode · Flux NDJSON</text>
+  </g>
+
+  <!-- CARD 4: WAITING_HITL (0/1) -->
+  <g filter="url(#cardShadow)">
+    <g clip-path="url(#clip-hitl)">
+      <rect x="605" y="132" width="295" height="92" fill="#fffbeb"/>
+      <rect x="605" y="132" width="295" height="7" fill="#d97706"/>
+    </g>
+    <rect x="605" y="132" width="295" height="92" rx="14" fill="none" stroke="#d97706" stroke-width="2.2"/>
+    <rect x="621" y="149" width="136" height="21" rx="10.5" fill="#fde68a"/>
+    <text x="689" y="163.5" text-anchor="middle" class="pill-text" fill="#92400e">0/1 · PAUSE HITL</text>
+    <text x="621" y="191" class="node-title" fill="#78350f">WAITING_HITL</text>
+    <text x="621" y="211" class="node-sub">En attente humaine · 0 % CPU/RAM</text>
+  </g>
+
+  <!-- CARD 5: IDLE (1/1) -->
+  <g filter="url(#cardShadow)">
+    <g clip-path="url(#clip-idle)">
+      <rect x="605" y="594" width="295" height="98" fill="#f0f9ff"/>
+      <rect x="605" y="594" width="295" height="7" fill="#0284c7"/>
+    </g>
+    <rect x="605" y="594" width="295" height="98" rx="14" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+    <rect x="621" y="611" width="142" height="21" rx="10.5" fill="#bae6fd"/>
+    <text x="692" y="625.5" text-anchor="middle" class="pill-text" fill="#075985">1/1 · COOLDOWN</text>
+    <text x="621" y="655" class="node-title" fill="#0c4a6e">IDLE</text>
+    <text x="621" y="676" class="node-sub">Snapshot #1 prêt · Attente timeout</text>
+  </g>
+
+  <!-- ====================================================================== -->
+  <!-- FOOTER LEGEND BAR                                                      -->
+  <!-- ====================================================================== -->
+  <line x1="52" y1="736" x2="1388" y2="736" stroke="#e2e8f0" stroke-width="1.2"/>
+
+  <g transform="translate(52, 756)">
+    <rect x="0" y="0" width="14" height="14" rx="4" fill="#e2e8f0" stroke="#475569" stroke-width="1.5"/>
+    <text x="22" y="11.5" class="legend-text"><tspan font-weight="700" fill="#0f172a">0/1 (HIBERNATED / WAITING_HITL)</tspan> : 0 % CPU/RAM, PVC détaché, lecture via Snapshot</text>
+
+    <rect x="575" y="0" width="14" height="14" rx="4" fill="#bbf7d0" stroke="#16a34a" stroke-width="1.5"/>
+    <text x="597" y="11.5" class="legend-text"><tspan font-weight="700" fill="#0f172a">1/1 (WORKING / IDLE)</tspan> : Pod actif, PVC RWOP monté sur /data</text>
+
+    <line x1="1030" y1="7" x2="1062" y2="7" stroke="#64748b" stroke-width="2" stroke-dasharray="5 4"/>
+    <text x="1070" y="11.5" class="legend-text">Chemin secondaire (rejet / wake manuel)</text>
+  </g>
+</svg>

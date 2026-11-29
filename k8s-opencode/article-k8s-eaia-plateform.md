@@ -1,19 +1,21 @@
 # Une plateforme d'agents IA durables sur Kubernetes en moins de 1 000 lignes de code
 
 > **TL;DR**
-> Exécuter un agent IA sur son poste de travail est aujourd'hui trivial, mais héberger plusieurs agents toujours disponibles pour une équipe pose vite des problèmes d'isolation, de persistance et de coûts. Plutôt que de recoder un moteur d'agent ou de payer des conteneurs inactifs en permanence, cet article montre comment assembler un harnais open-source existant et les briques standards de Kubernetes pour obtenir un socle d'hébergement *always-on*, extensible et scalable. Chaque agent est déclaré en YAML, dispose de son propre disque persistant, se réveille à la demande sur événement et retourne automatiquement en hibernation à zéro CPU et RAM dès qu'il attend un humain ou termine sa tâche.
+> Exécuter un agent IA sur son poste de travail est aujourd'hui trivial, mais héberger plusieurs agents toujours disponibles pour une équipe pose des problèmes d'isolation, de persistance et de coûts. Plutôt que de recoder un moteur d'agent ou de payer des conteneurs inactifs en permanence, cet article montre comment assembler un harnais open-source et les briques standards de Kubernetes pour obtenir un socle d'hébergement *always-on*, extensible et scalable. Ici chaque agent est autonome, déclaré en YAML, dispose de son propre disque persistant, se réveille à la demande sur événement et retourne automatiquement en hibernation dès qu'il attend un humain ou termine sa tâche sans consommation CPU ou RAM.
 
 Après les chatbots, les harnais ont, en 2026, réellement fait progresser l'usage en matérialisant l'IA agentique.
 Dorénavant, chaque utilisateur de l'IA dispose sur son poste d'un outil ou d'une application pour lancer plusieurs tâches en parallèle et même parfois pour les déclencher régulièrement.
 Cependant pour les agents, comme pour d'autres sujets avant celui-ci, dans le monde de l'entreprise, il faut pouvoir faire passer cet usage à l'échelle.
-C'est tout l'objet des plateformes d'« *Enterprise AI Agent* ».
+C'est tout l'objet des plateformes d'IA agentique ou "Enterprise AI Agent Platform".
 Leur cahier des charges est de permettre de disposer d'un environnement agentique toujours disponible, auditable, respectant les politiques de l'entreprise et pour un coût maîtrisé.
 
 L'offre des plateformes agentiques est en train de se structurer, avec notamment les propositions des grands fournisseurs Cloud. On peut citer *AWS Bedrock Agents* et *Google Cloud Vertex AI Agent Engine* (*Google Agent Platform*).  
 Il n'y a pas encore d'alternative viable Open source couvrant toutes les couches et briques d'une telle solution.  
 Et comme toujours, il existe une alternative *Make or Buy*, et bien entendu un *Make* qui se doit de ne pas réinventer la roue, en utilisant des briques plus bas niveau (open source ou pas).
 
-Je vous propose ici de **construire un socle sur une infrastructure Kubernetes** en assemblant un *harnais* open-source et des briques cloud-natives standards afin de maîtriser l'hébergement des données, le cloisonnement, la boucle agentique - y compris « l'humain dans la boucle » (HITL) - et les coûts d'exécution.
+Je vous propose ici de construire un socle sur une infrastructure Kubernetes en assemblant le harnais open-source OpenCode et des briques cloud-natives standards afin de maîtriser l'hébergement des données, le cloisonnement, la boucle agentique - y compris « l'humain dans la boucle » (HITL) - et les coûts d'exécution.
+
+<< architecture - top level overview >>
 
 Le cœur de ce socle tient en moins de 1 000 lignes de code (~190 lignes de manifestes Kubernetes de base, ~800 lignes de Python pour le *Control Plane*, et ~35 lignes de YAML pour déclarer un nouvel agent).
 Mais ce noyau ne couvre que le moteur d'exécution et le cycle de vie. Pour constituer une plateforme d'entreprise complète, il faudra y ajouter plusieurs briques essentielles volontairement laissées hors du périmètre de ce lab :
@@ -34,12 +36,12 @@ Mais ce noyau ne couvre que le moteur d'exécution et le cycle de vie. Pour cons
    - *Objectif* : ne pas réinventer ou recoder la boucle agentique, l'accès aux outils et aux serveurs MCP, ni la gestion des permissions. Bénéficier des évolutions d'un harnais solide.
 
 2. **Tenir la charge de plusieurs agents sans faire exploser les coûts d'infrastructure** :
-   - *Objectif* : afin de supporter la charge induite par la mutualisation d'une telle plateforme sans faire exploser les coûts, nous cherchons à avoir *by-design* un mécanisme de mise en hibernation qui garantit zéro consommation CPU/RAM au repos. Cela implique aussi de pouvoir passiver la session de travail et le contenu généré, puis de restaurer l'état complet lorsqu'un événement le nécessite (demande humaine ou alerte externe, par exemple).
+   - *Objectif* : afin de supporter la charge induite par la mutualisation d'une telle plateforme sans faire exploser les coûts, nous cherchons à avoir "by-design" un mécanisme de mise en hibernation qui garantit zéro consommation CPU/RAM au repos. Cela implique aussi de pouvoir passiver la session de travail et le contenu généré, puis de restaurer l'état complet lorsqu'un événement le nécessite (demande humaine ou alerte externe, par exemple).
 
 3. **Disposer d'une approche "as-code" et un "boiler-plate"** :
    - *Objectif* : pouvoir provisionner à la fois l'infrastructure et les agents sur la base d'éléments descriptifs historisables dans Git (fichiers yaml, ressources), et disposer d'une API pour piloter tout le cycle de vie des agents.
 
-4. **Proposer un *boilerplate* capable de supporter la haute disponibilité** :
+4. **Proposer un socle capable de supporter la haute disponibilité** :
    - *Objectif* : ne pas devoir tout re-coder, mais poser des bases s'appuyant sur des briques éprouvées pour assurer une vraie résilience opérationnelle et supporter la haute disponibilité.
 
 ### Choix techniques
@@ -50,31 +52,33 @@ OpenCode v2 vient de sortir il y a quelques heures lorsque je lance ce travail. 
 Il a la particularité d'avoir une empreinte en ressources faible et une architecture simple : il tourne aisément dans un conteneur, nécessite un espace disque pour son *workspace* (`/data/workspace`) et une base SQLite pour stocker ses sessions (`/data/opencode.db`).
 
 Kubernetes va permettre de mettre en œuvre :
-- la maîtrise CPU/RAM via le pilotage de la taille des déploiements (`Deployment` avec un pilotage du `ReplicaSet`),
-- l'attachement de volumes persistants (`PVC`) pour le *workspace* et la base SQLite associé à un stockage résilient multi-noeud via longhorn,
+- le pilotage de la taille des déploiements (`Deployment` avec un pilotage du `ReplicaSet`) pour descendre à 0 de consommation CPU/RAM un agent en hibernation , couplé à un scale automatique des noeuds pour être au plus juste. 
+- l'attachement de volumes persistants (`PVC`) pour le workspace (fichiers de travail) et la base SQLite d'openCode, placé sur un stockage résilient multi-noeud,
 - la définition déclarative de « patrons » d'agents en YAML.
-
-> **Note :** quelque temps après avoir lancé ce lab, je suis tombé sur deux projets similaires qui valident cette approche : **[KubeOpenCode](https://github.com/kubeopencode/kubeopencode)** (initialement construit sur OpenCode v1) et **[Ambient Code Platform](https://github.com/ambient-code/platform)** (qui applique ce même modèle sur Kubernetes avec le harnais *Claude Code*).
 
 ---
 
 ## 2. Implémentation
 
-Nous avons créé une application web de type « Plan de Contrôle » (*Control Plane*). Celle-ci est dotée d'une API REST qui permet de réaliser toutes les opérations du cycle de vie, et propose une interface web de pilotage et de monitoring.
+Nous avons créé un « Plan de Contrôle » (*Control Plane*) chargé de l'orchestration du cycle de vie des agent. Cellui-ci est dotée d'une API REST qui permet de réaliser toutes les opérations du cycle de vie, et propose une interface web de pilotage et de monitoring.
 
 Le cycle de vie d'un agent se déroule en 7 étapes :
+
+<< image lifecycle >>
 
 1. **Définition** : nos agents sont définis par un manifeste YAML `kind: DurableAgent` ([voir la section Exemples](#1-fichier-de-définition-dun-patron-dagent)).
 2. **Instanciation** : ils sont instanciés par un appel API `POST /api/agents/apply` qui provisionne le `PVC`, le `ConfigMap` et le `Deployment` Kubernetes ([voir l'exemple d'appel API](#2-instancier-un-agent-par-api)).
 3. **Hibernation initiale** : ils commencent leur cycle de vie dans l'état `HIBERNATED` (`replicas: 0`, 0 Mio de RAM consommée).
 4. **Réveil sur événement** : s'ils reçoivent un événement (`POST /api/agents/{name}/message`, par exemple un prompt utilisateur, un webhook ou un `CronJob`), le Control Plane les réveille (`replicas: 1`) et transmet l'événement à OpenCode. Ils passent alors à l'état `WORKING`.
-5. **Surveillance de l'exécution et flux NDJSON** : leur état est suivi en temps réel par le Control Plane qui consomme le flux **NDJSON** (*Newline Delimited JSON*) émis sur la sortie standard par `opencode run --format json` (chaque étape de réflexion, appel d'outil et réponse est streamée ligne par ligne dans l'UI) tout en supervisant l'état du Pod et du volume via l'API Kubernetes.
+5. **Surveillance de l'exécution et flux de sortie** : leur état est suivi en temps réel par le Control Plane qui consomme le flux **NDJSON** (*Newline Delimited JSON*) émis sur la sortie standard par `opencode run --format json` (chaque étape de réflexion, appel d'outil et réponse est streamée ligne par ligne dans l'UI) tout en supervisant l'état du Pod et du volume via l'API Kubernetes.
 6. **Retour à l'état `IDLE` et premier Snapshot** : dès que la tâche OpenCode se termine, l'agent bascule à l'état `IDLE` (`1/1`) et un premier snapshot du *workspace* (`/data/workspace`) et de la base de données SQLite (`/data/opencode.db`) est immédiatement réalisé vers le Control Plane.
-7. **Auto-hibernation (`Scale-to-Zero`)** : au bout de $X$ secondes d'inactivité (`idleTimeoutSeconds`), un snapshot final de sécurité est réalisé et un événement de *scale-down* est déclenché (exécuté dans notre lab par la boucle de réconciliation du Control Plane via `kubectl scale deploy/<agent> --replicas=0`, ou délégué en cible à un `ScaledObject` **KEDA** couplé à un hook Kubernetes `lifecycle.preStop`).
+7. **Auto-hibernation (`Scale-to-Zero`)** : au bout de $X$ secondes d'inactivité (`idleTimeoutSeconds`), un snapshot final de sécurité est réalisé et un événement de *scale-down* est déclenché. Ce scale down est exécuté dans notre lab par un appel du Control Plane à  `kubectl scale deploy/<agent> --replicas=0`, dans une approche plus industrialisée on s'appuiera sur un  `ScaledObject` **KEDA** couplé à un hook Kubernetes `lifecycle.preStop`).
 
 Le cycle reboucle ensuite sur l'étape 4 à chaque nouvel événement, en reprenant la même session SQLite (`--session <id>`). On peut également interrompre une tâche en cours (`POST /api/agents/{name}/stop`) ou détruire définitivement l'agent et son volume par un appel API `DELETE /api/agents/{name}` ([voir la section Exemples](#4-arrêter-une-tâche-ou-supprimer-un-agent-par-api)).
 
-### Le choix structurant : `1 agent running = 1 Pod + 1 PVC ReadWriteOncePod`
+> **Note :** pour augmenter la disponibilité et la responsivité des agents, il est possible de rendre optionnel et/ou paamétrable la 7ième étape. 
+
+### `1 agent = 1 Pod + 1 PVC ReadWriteOncePod`
 
 Dans notre implémentation, nous avons retenu un choix d'isolation simple et structurant : **1 instance d'agent = 1 Pod dédié**. Cela permet :
 - d'implémenter directement le lien entre le Pod et son `PVC` en mode **`ReadWriteOncePod`** (garantissant un unique écrivain au niveau Kubernetes/CSI) pour stocker le *workspace* et la base SQLite en mode WAL (`/data/workspace` et `/data/opencode.db`),
@@ -284,3 +288,7 @@ cd durable-agents-k8s/k8s-opencode/agent-platform-lab
 - **PVC (*PersistentVolumeClaim*)** : Ressource Kubernetes par laquelle un Pod demande un volume de stockage persistant d'une taille et d'un mode d'accès donnés.
 - **RWOP (*ReadWriteOncePod*)** : Mode d'accès Kubernetes (stable depuis la v1.29) garantissant qu'un volume persistant ne peut être monté que par un seul Pod sur l'ensemble du cluster.
 - **WAL (*Write-Ahead Logging*)** : Mode de journalisation de SQLite utilisant un fichier d'index en mémoire partagée (`-shm`), conçu pour les disques bloc locaux et incompatible avec les systèmes de fichiers réseau comme NFS.
+
+### Addendum 
+
+> **Note :** quelque temps après avoir lancé ce lab, je suis tombé sur deux projets similaires qui valident cette approche : **[KubeOpenCode](https://github.com/kubeopencode/kubeopencode)** (initialement construit sur OpenCode v1) et **[Ambient Code Platform](https://github.com/ambient-code/platform)** (qui applique ce même modèle sur Kubernetes avec le harnais *Claude Code*).

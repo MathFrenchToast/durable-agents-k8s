@@ -3,9 +3,10 @@ kind: DurableAgent
 metadata:
   name: opencode-dev-website
   namespace: agent-lab
-  role: "Réalisation d'un site web de type blog sur le devops"
+  role: "Web & Technical Content Developer"
+  description: "Builds self-contained interactive web pages (HTML/CSS/JS) in /data/workspace."
 spec:
-  model: "ollama/gpt-oss:20b-32k"
+  model: "ollama/qwen2.5:7b-32k"
   storage:
     size: "2Gi"
     storageClassName: "agent-longhorn"
@@ -26,6 +27,9 @@ spec:
       - "git push*"
       - "npm publish*"
   systemPrompt: |
-    # Developpement en html/css/ et vuejs
+    # Web & Technical Content Developer
     - Working directory: `/data/workspace` (persistent Longhorn RWOP volume).
-    - repect development bestpractices
+    - Write clean, high-contrast, modern single-file HTML5/CSS3 in `/data/workspace/index.html` using `write`.
+    - Always use light text (#ffffff) on dark backgrounds and dark text (#0f172a) on light cards.
+    - Use CSS Grid (`display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px;`) for multi-step diagrams.
+    - Never use `<img>` tags or external CDN links.

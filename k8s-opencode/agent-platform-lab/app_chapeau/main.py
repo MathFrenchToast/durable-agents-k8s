@@ -654,7 +654,11 @@ def _build_k8s_manifests_from_agent_yaml(raw_yaml: str) -> dict:
         "- Prefer using the `write` tool to write complete, self-contained files.\n"
     )
 
-    permissions = [{"action": "*", "resource": "*", "effect": "allow"}, {"action": "skill", "resource": "*", "effect": "deny"}]
+    permissions = [
+        {"action": "*", "resource": "*", "effect": "allow"},
+        {"action": "skill", "resource": "*", "effect": "deny"},
+        {"action": "question", "resource": "*", "effect": "deny"},
+    ]
     for pat in gated_cmds:
         permissions.append({"action": "shell", "resource": str(pat), "effect": "ask"})
 
@@ -679,6 +683,10 @@ def _build_k8s_manifests_from_agent_yaml(raw_yaml: str) -> dict:
                     },
                     "qwen2.5:7b": {
                         "name": "Qwen 2.5 7B",
+                        "limit": {"context": 32768, "output": 8192},
+                    },
+                    "qwen2.5:7b-32k": {
+                        "name": "Qwen 2.5 7B (32k Context)",
                         "limit": {"context": 32768, "output": 8192},
                     },
                 },
@@ -996,12 +1004,20 @@ async def update_agent_autoscaling(agent_name: str, body: AutoHibernateConfigPay
 async def delete_agent(agent_name: str):
     if agent_name == "opencode-sre":
         raise HTTPException(status_code=400, detail="L'agent principal opencode-sre ne peut pas être supprimé.")
+    vol_res = _run_cmd(
+        ["kubectl", "-n", NAMESPACE, "get", "pvc", f"{agent_name}-storage", "-o", "jsonpath={.spec.volumeName}"],
+        timeout=10,
+    )
+    vol_name = vol_res.stdout.strip() if vol_res.returncode == 0 else ""
     _run_cmd(["kubectl", "-n", NAMESPACE, "delete", "deploy", agent_name, "--ignore-not-found=true"])
     _run_cmd(["kubectl", "-n", NAMESPACE, "delete", "configmap", f"{agent_name}-config", "--ignore-not-found=true"])
     _run_cmd(["kubectl", "-n", NAMESPACE, "delete", "pvc", f"{agent_name}-storage", "--ignore-not-found=true"])
+    if vol_name:
+        _run_cmd(["kubectl", "delete", "pv", vol_name, "--ignore-not-found=true"])
+        _run_cmd(["kubectl", "-n", "longhorn-system", "delete", "volumes.longhorn.io", vol_name, "--ignore-not-found=true"])
     shutil.rmtree(CACHE_ROOT / agent_name, ignore_errors=True)
     agent_runtime.pop(agent_name, None)
-    return {"status": "deleted", "agent": agent_name}
+    return {"status": "deleted", "agent": agent_name, "reclaimed_volume": vol_name or None}
 
 
 # ==============================================================================
@@ -1327,6 +1343,8 @@ async def _run_opencode_turn(
         NAMESPACE,
         "exec",
         pod["name"],
+        "-c",
+        "opencode",
         "--",
         "opencode",
         "run",
@@ -1399,7 +1417,14 @@ async def _run_opencode_turn(
             out = state.get("output", "")
             rt["current_step"] = f"🔧 Exécution outil: {tool_name}"
             if tool_name == "question":
-                q_text = inp.get("question") or inp.get("text") or json.dumps(inp)
+                qs = inp.get("questions")
+                if isinstance(qs, list) and qs:
+                    q_text = "\n".join(
+                        f"• {q.get('header', 'Question')}: {q.get('question', '')}"
+                        for q in qs if isinstance(q, dict)
+                    )
+                else:
+                    q_text = inp.get("question") or inp.get("text") or json.dumps(inp)
                 asked_question = q_text
                 _append_feed(
                     agent_name,
@@ -1426,7 +1451,7 @@ async def _run_opencode_turn(
             rt["tokens_out"] += tok.get("output", 0)
 
     _, stderr_bytes = await proc.communicate()
-    if proc.returncode != 0 and stderr_bytes:
+    if proc.returncode != 0 and stderr_bytes and not asked_question:
         err_str = stderr_bytes.decode("utf-8", errors="replace").strip()
         if err_str:
             _append_feed(agent_name, "error", f"⚠️ Sortie d'erreur OpenCode (code={proc.returncode})", output=err_str, node=node)
@@ -1453,8 +1478,8 @@ async def _orchestrate_agent_message(agent_name: str, payload: AgentMessagePaylo
         if payload.mode == "hitl_plan":
             analysis_instruction = (
                 f"{payload.prompt}\n\n"
-                "Read the existing files in `/data/workspace` and propose a concise 4-bullet implementation plan. "
-                "Wait for human approval before implementation."
+                "Propose a concise, clear 4-bullet implementation plan as plain text (do NOT write files yet and do NOT call the question tool). "
+                "End with one short sentence asking the operator for approval to build."
             )
             res = await _run_opencode_turn(
                 agent_name,
@@ -1464,12 +1489,12 @@ async def _orchestrate_agent_message(agent_name: str, payload: AgentMessagePaylo
                 model=model,
                 opencode_agent="plan",
             )
-            plan_summary = res["asked_question"] or res["last_text"] or "Plan d'implémentation prêt. Confirmez-vous l'exécution du code et des tests ?"
+            plan_summary = res["last_text"] or res["asked_question"] or "Implementation plan ready. Approve to proceed with building the files?"
             default_followup = payload.execution_prompt or (
                 f"Approved! Now implement the plan for:\n{payload.prompt}\n\n"
                 "CRITICAL RULES:\n"
-                "1. Use ONLY the `write` tool to write complete files from start to finish in `/data/workspace` (do NOT use the `edit` tool).\n"
-                "2. Verify your work before finishing."
+                "1. Use the `write` tool with exact file paths (e.g. `/data/workspace/index.html`, NEVER a directory path) to write complete, self-contained files in `/data/workspace`.\n"
+                "2. Do NOT call the `question` tool — complete the implementation directly and finish with a short summary of what was written."
             )
             rt["pending_hitl"] = {
                 "id": f"hitl-{uuid.uuid4().hex[:6]}",
@@ -2077,7 +2102,7 @@ def serve_ui():
   <!-- 1. TOP KVM INFRASTRUCTURE & HOST RAM BAR -->
   <div class="topbar">
     <div class="topbar-group">
-      <strong style="font-size:13.5px;">🎛️ Enterprise AI Agent — Control Plane Kubernetes (OpenCode v2 · Longhorn RWOP · Scale 0↔1)</strong>
+      <strong style="font-size:13.5px;">{{ L('🎛️ Enterprise AI Agent — Control Plane Kubernetes (OpenCode v2 · Longhorn RWOP · Scale 0↔1)', '🎛️ Durable AI Agents — Kubernetes Control Plane (OpenCode v2 · Longhorn RWOP · Scale 0↔1)') }}</strong>
       <span style="color:#94a3b8;">|</span>
       <span>🖥️ <code>agentlab-server</code>:
         <span class="badge" :class="vms['agentlab-server'] === 'running' ? 'b-working' : 'b-hibernated'">{{ vms['agentlab-server'] || '...' }}</span>
@@ -2085,17 +2110,17 @@ def serve_ui():
       <span>🖥️ <code>agentlab-worker</code>:
         <span class="badge" :class="vms['agentlab-worker'] === 'running' ? 'b-working' : 'b-hibernated'">{{ vms['agentlab-worker'] || '...' }}</span>
       </span>
-      <span style="color:#cbd5e1;">RAM Cluster : <strong>{{ hostRamGb }} Go / 8 Go</strong></span>
+      <span style="color:#cbd5e1;">{{ L('RAM Cluster :', 'Cluster RAM:') }} <strong>{{ hostRamGb }} {{ L('Go', 'GB') }} / 8 {{ L('Go', 'GB') }}</strong></span>
     </div>
     <div class="topbar-group">
-      <span v-if="lastOp" style="color:#38bdf8; font-size:11.5px;">Dernière op: {{ lastOp }} ({{ lastOpMs }} ms)</span>
-      <button class="btn-purple btn-sm" @click="openDocModal('overview')" title="Architecture, cycle de vie en 7 étapes, API et article">
-        📖 Architecture & Article
+      <span v-if="lastOp" style="color:#38bdf8; font-size:11.5px;">{{ L('Dernière op:', 'Last op:') }} {{ lastOp }} ({{ lastOpMs }} ms)</span>
+      <button class="btn-purple btn-sm" @click="openDocModal('overview')" :title="L('Architecture, cycle de vie en 7 étapes, API et article', 'Architecture, 7-step lifecycle, API & article')">
+        {{ L('📖 Architecture & Article', '📖 Architecture & Docs') }}
       </button>
-      <button v-if="vms['agentlab-worker'] === 'running'" class="btn-dark btn-sm" @click="vmOp('worker', 'stop')" :disabled="busyInfra">⏹️ Stop Nœud Worker (-4 Go)</button>
-      <button v-else class="btn-dark btn-sm" @click="vmOp('worker', 'start')" :disabled="busyInfra">▶️ Start Nœud Worker</button>
-      <button v-if="vms['agentlab-server'] === 'running'" class="btn-amber btn-sm" @click="vmOp('all', 'pause')" :disabled="busyInfra">🌙 Pause Lab</button>
-      <button v-else class="btn-green btn-sm" @click="vmOp('all', 'resume')" :disabled="busyInfra">☀️ Réveiller VMs</button>
+      <button v-if="vms['agentlab-worker'] === 'running'" class="btn-dark btn-sm" @click="vmOp('worker', 'stop')" :disabled="busyInfra">{{ L('⏹️ Stop Nœud Worker (-4 Go)', '⏹️ Stop Worker Node (-4 GB)') }}</button>
+      <button v-else class="btn-dark btn-sm" @click="vmOp('worker', 'start')" :disabled="busyInfra">{{ L('▶️ Start Nœud Worker', '▶️ Start Worker Node') }}</button>
+      <button v-if="vms['agentlab-server'] === 'running'" class="btn-amber btn-sm" @click="vmOp('all', 'pause')" :disabled="busyInfra">{{ L('🌙 Pause Lab', '🌙 Pause Lab') }}</button>
+      <button v-else class="btn-green btn-sm" @click="vmOp('all', 'resume')" :disabled="busyInfra">{{ L('☀️ Réveiller VMs', '☀️ Resume VMs') }}</button>
     </div>
   </div>
 
@@ -2105,13 +2130,13 @@ def serve_ui():
     <aside class="sidebar">
       <div class="sidebar-header">
         <div style="display:flex; justify-content:space-between; align-items:center;">
-          <strong style="font-size:14px; letter-spacing:0.3px;">📡 AGENTS DÉPLOYÉS ({{ agents.length }})</strong>
-          <button class="btn-sm" @click="openYamlModal(null)">+ Patron YAML</button>
+          <strong style="font-size:14px; letter-spacing:0.3px;">{{ L('📡 AGENTS DÉPLOYÉS', '📡 DEPLOYED AGENTS') }} ({{ agents.length }})</strong>
+          <button class="btn-sm" id="btn-new-yaml" @click="openYamlModal(null)">{{ L('+ Patron YAML', '+ Agent YAML') }}</button>
         </div>
 
         <div class="sidebar-stats">
           <div class="stat-pill" :class="{active: filterStatus === 'all'}" @click="filterStatus = 'all'">
-            <strong>{{ agents.length }}</strong>Tous
+            <strong>{{ agents.length }}</strong>{{ L('Tous', 'All') }}
           </div>
           <div class="stat-pill" :class="{active: filterStatus === 'working'}" @click="filterStatus = 'working'">
             <strong style="color:#4ade80;">{{ countByStatus('working') }}</strong>Work
@@ -2127,13 +2152,14 @@ def serve_ui():
 
       <div class="agent-list">
         <div v-if="filteredAgents.length === 0" style="color:#94a3b8; font-size:12px; text-align:center; padding:24px 8px;">
-          Aucun agent dans ce filtre. Cliquez sur <strong>+ Agent YAML</strong> pour déployer un agent.
+          {{ L('Aucun agent dans ce filtre. Cliquez sur + Patron YAML pour déployer un agent.', 'No agent in this filter. Click + Agent YAML to deploy one.') }}
         </div>
 
         <div
           v-for="ag in filteredAgents"
           :key="ag.name"
           class="agent-card"
+          :data-agent="ag.name"
           :class="{
             selected: selectedAgentName === ag.name,
             'hitl-alert': ag.status === 'waiting_hitl',
@@ -2150,18 +2176,18 @@ def serve_ui():
           <div style="font-size:11.5px; color:#94a3b8; margin-bottom:6px;">{{ ag.role }}</div>
 
           <div v-if="ag.status === 'working'" style="font-size:11.5px; color:#4ade80; background:rgba(22,163,74,0.15); padding:4px 7px; border-radius:4px; margin-bottom:6px;">
-            ⚙️ {{ ag.current_step || 'Exécution en cours...' }}
+            ⚙️ {{ fmtStep(ag.current_step) || L('Exécution en cours...', 'Running...') }}
           </div>
           <div v-if="ag.status === 'waiting_hitl'" style="font-size:11.5px; color:#fcd34d; background:rgba(217,119,6,0.2); padding:5px 7px; border-radius:4px; margin-bottom:6px;">
-            ✋ <strong>Feedback HITL requis</strong> ({{ ag.replicas === 0 ? 'Pod hiberné 0% CPU' : 'Pod actif' }})
+            ✋ <strong>{{ L('Feedback HITL requis', 'HITL Approval Required') }}</strong> ({{ ag.replicas === 0 ? L('Pod hiberné 0% CPU', 'Pod hibernated · 0% CPU') : L('Pod actif', 'Pod running') }})
           </div>
 
           <div style="display:flex; justify-content:space-between; font-size:11px; color:#cbd5e1;">
-            <span>☸️ {{ ag.pod ? (ag.pod.node || ag.pod.phase) : '0/1 (hiberné)' }}</span>
+            <span>☸️ {{ ag.pod ? (ag.pod.node || ag.pod.phase) : L('0/1 (hiberné)', '0/1 (hibernated)') }}</span>
             <span v-if="ag.hibernate_in_sec !== null && ag.status === 'idle'" style="color:#38bdf8;">
               ⏱️ Sleep: {{ ag.hibernate_in_sec }}s
             </span>
-            <span v-else>💾 {{ ag.sqlite_sessions.length }} sess. · {{ ag.workspace_files.length }} fich.</span>
+            <span v-else>💾 {{ ag.sqlite_sessions.length }} sess. · {{ ag.workspace_files.length }} {{ L('fich.', 'files') }}</span>
           </div>
         </div>
       </div>
@@ -2173,37 +2199,38 @@ def serve_ui():
         <div>
           <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
             <h2 style="margin:0; font-size:18px;">{{ currentAgent.name }}</h2>
-            <span class="badge" :class="statusBadgeClass(currentAgent)">{{ statusLabel(currentAgent) }}</span>
+            <span class="badge" id="agent-status-badge" :class="statusBadgeClass(currentAgent)">{{ statusLabel(currentAgent) }}</span>
             <span style="font-size:12px; color:#64748b;">{{ currentAgent.role }}</span>
             <a
               v-if="currentAgent.preview_html"
+              id="btn-preview-html"
               :href="`/preview/${currentAgent.name}/${currentAgent.preview_html}`"
               target="_blank"
               class="btn-link btn-green btn-sm"
             >
-              🌐 Aperçu Site Web ({{ currentAgent.preview_html }}) ↗
+              🌐 {{ L('Aperçu Site Web', 'Live Site Preview') }} ({{ currentAgent.preview_html }}) ↗
             </a>
           </div>
           <div style="font-size:12px; color:#475569; margin-top:3px;">{{ currentAgent.description }}</div>
         </div>
         <div style="display:flex; gap:7px; flex-wrap:wrap;">
-          <button class="btn-sm" @click="agentInfraOp('wake')" :disabled="busyInfra || (currentAgent.replicas > 0 && currentAgent.pod && currentAgent.pod.ready)">
+          <button class="btn-sm" id="btn-wake" @click="agentInfraOp('wake')" :disabled="busyInfra || (currentAgent.replicas > 0 && currentAgent.pod && currentAgent.pod.ready)">
             ⚡ Wake (0 → 1)
           </button>
-          <button class="btn-outline btn-sm" @click="agentInfraOp('hibernate')" :disabled="busyInfra || currentAgent.replicas === 0">
+          <button class="btn-outline btn-sm" id="btn-hibernate" @click="agentInfraOp('hibernate')" :disabled="busyInfra || currentAgent.replicas === 0">
             💤 Hibernate (1 → 0)
           </button>
-          <button class="btn-purple btn-sm" @click="agentInfraOp('migrate')" :disabled="busyInfra || !currentAgent.pod || !currentAgent.pod.ready">
+          <button class="btn-purple btn-sm" id="btn-migrate" @click="agentInfraOp('migrate')" :disabled="busyInfra || !currentAgent.pod || !currentAgent.pod.ready">
             🔀 Migrate Node (A → B)
           </button>
           <button class="btn-outline btn-sm" @click="openLogsModal">
-            📜 Logs K8s / PVC
+            📜 {{ L('Logs K8s / PVC', 'K8s / PVC Logs') }}
           </button>
-          <button class="btn-outline btn-sm" @click="openDocModal('tech')" title="Voir la stack technique et les appels API (apply, message, stop, delete) pour cet agent">
-            🔌 API & Événements
+          <button class="btn-outline btn-sm" @click="openDocModal('tech')" :title="L('Voir la stack technique et les appels API', 'Inspect tech stack & REST API')">
+            🔌 {{ L('API & Événements', 'API & Events') }}
           </button>
-          <button class="btn-outline btn-sm" @click="openYamlModal(currentAgent.name)">
-            📄 Patron YAML / KEDA
+          <button class="btn-outline btn-sm" id="btn-view-yaml" @click="openYamlModal(currentAgent.name)">
+            📄 {{ L('Patron YAML / KEDA', 'YAML / KEDA Spec') }}
           </button>
           <button v-if="currentAgent.name !== 'opencode-sre'" class="btn-red btn-sm" @click="deleteCurrentAgent">
             🗑️
@@ -2211,19 +2238,19 @@ def serve_ui():
         </div>
       </div>
 
-      <div class="agent-meta-bar">
+      <div class="agent-meta-bar" id="agent-meta-bar">
         <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
-          <span><strong>Pod :</strong> <code>{{ currentAgent.pod ? currentAgent.pod.name + ' (' + currentAgent.pod.phase + ')' : 'Hiberné (0 MiB RAM)' }}</code></span>
-          <span><strong>Nœud K3s :</strong> <strong style="color:#1d4ed8;">{{ currentAgent.pod && currentAgent.pod.node ? currentAgent.pod.node : '—' }}</strong></span>
-          <span><strong>PVC :</strong> <code>{{ currentAgent.pvc.claim }} ({{ currentAgent.pvc.phase }})</code>
+          <span id="meta-pod"><strong>Pod:</strong> <code>{{ currentAgent.pod ? currentAgent.pod.name + ' (' + currentAgent.pod.phase + ')' : L('Hiberné (0 MiB RAM)', 'Hibernated (0 MiB RAM)') }}</code></span>
+          <span id="meta-node"><strong>{{ L('Nœud K3s :', 'K3s Node:') }}</strong> <strong style="color:#1d4ed8;">{{ currentAgent.pod && currentAgent.pod.node ? currentAgent.pod.node : '—' }}</strong></span>
+          <span id="meta-pvc"><strong>PVC:</strong> <code>{{ currentAgent.pvc.claim }} ({{ currentAgent.pvc.phase }})</code>
             <span class="badge" :class="currentAgent.volume.state === 'attached' ? 'b-working' : 'b-hibernated'" style="margin-left:4px;">{{ currentAgent.volume.state }}</span>
           </span>
-          <span><strong>SQLite <code>opencode.db</code> :</strong> {{ currentAgent.db_size_kb }} Ko ({{ currentAgent.sqlite_sessions.length }} sessions)</span>
+          <span><strong>SQLite <code>opencode.db</code>:</strong> {{ currentAgent.db_size_kb }} {{ L('Ko', 'KB') }} ({{ currentAgent.sqlite_sessions.length }} sessions)</span>
         </div>
 
         <div style="display:flex; align-items:center; gap:8px;">
-          <button class="btn-outline btn-sm" @click="showLifecycleBar = !showLifecycleBar" title="Afficher/Masquer le diagramme d'état interactif (ADR-002)">
-            {{ showLifecycleBar ? '🔼 Masquer Cycle d’État' : '🔽 Afficher Cycle d’État (ADR-002)' }}
+          <button class="btn-outline btn-sm" @click="showLifecycleBar = !showLifecycleBar">
+            {{ showLifecycleBar ? L('🔼 Masquer Cycle d’État', '🔼 Hide Lifecycle') : L('🔽 Afficher Cycle d’État', '🔽 Show Lifecycle') }}
           </button>
           <label style="display:flex; align-items:center; gap:5px; cursor:pointer; font-weight:600;">
             <input type="checkbox" v-model="currentAgent.auto_hibernate" @change="saveAutoscaling">
@@ -2235,94 +2262,98 @@ def serve_ui():
             <option :value="180">180s</option>
             <option :value="300">300s</option>
           </select>
-          <span v-if="currentAgent.hibernate_in_sec !== null && currentAgent.status === 'idle'" class="badge b-idle">
-            Scale 1→0 dans {{ currentAgent.hibernate_in_sec }}s
+          <span v-if="currentAgent.hibernate_in_sec !== null && currentAgent.status === 'idle'" class="badge b-idle" id="meta-cooldown">
+            {{ L('Scale 1→0 dans', 'Scale 1→0 in') }} {{ currentAgent.hibernate_in_sec }}s
           </span>
         </div>
       </div>
 
       <!-- PEDAGOGICAL LIVE STATE MACHINE BAR (ADR-002) -->
-      <div v-if="showLifecycleBar" class="lifecycle-bar">
-        <div class="lc-step" :class="{'active-hibernated': currentAgent.status === 'hibernated' || (currentAgent.replicas === 0 && currentAgent.status !== 'waiting_hitl')}">
+      <div v-if="showLifecycleBar" class="lifecycle-bar" id="lifecycle-bar">
+        <div class="lc-step" id="lc-hibernated" :class="{'active-hibernated': currentAgent.status === 'hibernated' || (currentAgent.replicas === 0 && currentAgent.status !== 'waiting_hitl')}">
           <div style="display:flex; justify-content:space-between; align-items:center;">
-            <strong>1. 💤 HIBERNATED (0/1 · 0 Mio RAM)</strong>
-            <span v-if="currentAgent.status === 'hibernated'" class="badge b-hibernated">ÉTAT ACTUEL</span>
+            <strong>1. 💤 HIBERNATED (0/1 · 0 MiB RAM)</strong>
+            <span v-if="currentAgent.status === 'hibernated'" class="badge b-hibernated">{{ L('ÉTAT ACTUEL', 'CURRENT') }}</span>
           </div>
-          <div>État initial au déploiement ou après inactivité. Pod éteint, PVC Longhorn <code>detached</code>. Consultation via le <strong>Snapshot Control Plane</strong>.</div>
+          <div v-if="!isEn">État initial au déploiement ou après inactivité. Pod éteint, PVC Longhorn <code>detached</code>. Consultation via le <strong>Snapshot Control Plane</strong>.</div>
+          <div v-else>Initial state or after idle cooldown. Pod scaled to 0, Longhorn PVC <code>detached</code>. Read-only access via <strong>Control Plane Snapshot</strong>.</div>
         </div>
 
-        <div class="lc-step" :class="{'active-working': currentAgent.status === 'working'}">
+        <div class="lc-step" id="lc-working" :class="{'active-working': currentAgent.status === 'working'}">
           <div style="display:flex; justify-content:space-between; align-items:center;">
-            <strong>2. 🟢 WORKING (1/1 · Flux NDJSON)</strong>
-            <span v-if="currentAgent.status === 'working'" class="badge b-working">ÉTAT ACTUEL</span>
+            <strong>2. 🟢 WORKING (1/1 · {{ L('Flux NDJSON', 'NDJSON Stream') }})</strong>
+            <span v-if="currentAgent.status === 'working'" class="badge b-working">{{ L('ÉTAT ACTUEL', 'CURRENT') }}</span>
           </div>
-          <div>Réveil <code>0 → 1</code> sur événement API/Prompt, montage PVC <code>ReadWriteOncePod</code> sur <code>/data</code>, streaming <code>opencode run --format json</code>.</div>
+          <div v-if="!isEn">Réveil <code>0 → 1</code> sur événement API/Prompt, montage PVC <code>ReadWriteOncePod</code> sur <code>/data</code>, streaming <code>opencode run --format json</code>.</div>
+          <div v-else>Wake <code>0 → 1</code> on API/Prompt event, mounts <code>ReadWriteOncePod</code> PVC on <code>/data</code>, streams <code>opencode run --format json</code>.</div>
         </div>
 
-        <div class="lc-step" :class="{'active-hitl': currentAgent.status === 'waiting_hitl'}">
+        <div class="lc-step" id="lc-hitl" :class="{'active-hitl': currentAgent.status === 'waiting_hitl'}">
           <div style="display:flex; justify-content:space-between; align-items:center;">
-            <strong>3. 🟡 WAITING HITL (0/1 · Pause Humaine)</strong>
-            <span v-if="currentAgent.status === 'waiting_hitl'" class="badge b-hitl">ÉTAT ACTUEL</span>
+            <strong>3. 🟡 WAITING HITL (0/1 · {{ L('Pause Humaine', 'Human Pause') }})</strong>
+            <span v-if="currentAgent.status === 'waiting_hitl'" class="badge b-hitl">{{ L('ÉTAT ACTUEL', 'CURRENT') }}</span>
           </div>
-          <div>Fin Phase 1 (<code>--agent plan</code>) → <strong>Snapshot #1</strong> → Scale <code>1 → 0</code> (0% CPU) en attendant la validation humaine avant <code>--agent build</code>.</div>
+          <div v-if="!isEn">Fin Phase 1 (<code>--agent plan</code>) → <strong>Snapshot #1</strong> → Scale <code>1 → 0</code> (0% CPU) en attendant la validation humaine avant <code>--agent build</code>.</div>
+          <div v-else>End of Phase 1 (<code>--agent plan</code>) → <strong>Snapshot #1</strong> → Scale <code>1 → 0</code> (0% CPU) while waiting for human approval before <code>--agent build</code>.</div>
         </div>
 
-        <div class="lc-step" :class="{'active-idle': currentAgent.status === 'idle' && currentAgent.replicas > 0}">
+        <div class="lc-step" id="lc-idle" :class="{'active-idle': currentAgent.status === 'idle' && currentAgent.replicas > 0}">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <strong>4. 🔵 IDLE (1/1 · Snapshot #1 + Cooldown)</strong>
-            <span v-if="currentAgent.status === 'idle' && currentAgent.replicas > 0" class="badge b-idle">ÉTAT ACTUEL</span>
+            <span v-if="currentAgent.status === 'idle' && currentAgent.replicas > 0" class="badge b-idle">{{ L('ÉTAT ACTUEL', 'CURRENT') }}</span>
           </div>
-          <div>Fin de tâche → <strong>Snapshot #1 immédiat</strong> (workspace + SQLite disponibles même sans hiberner). Timer avant <strong>Snapshot final</strong> & Scale <code>1 → 0</code>.</div>
+          <div v-if="!isEn">Fin de tâche → <strong>Snapshot #1 immédiat</strong> (workspace + SQLite disponibles même sans hiberner). Timer avant <strong>Snapshot final</strong> & Scale <code>1 → 0</code>.</div>
+          <div v-else>Task done → immediate <strong>Snapshot #1</strong> (workspace + SQLite synced). Cooldown timer before <strong>final preStop Snapshot</strong> &amp; Scale <code>1 → 0</code>.</div>
         </div>
       </div>
 
       <div class="workspace-split">
         <!-- LEFT: INTERACTIVE FEED & HITL -->
         <div class="feed-column">
-          <div v-if="currentAgent.pending_hitl" class="hitl-action-card">
+          <div v-if="currentAgent.pending_hitl" class="hitl-action-card" id="hitl-card">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-              <strong>🛡️ Arbitrage Humain Requis (Session SQLite : <code>{{ currentAgent.pending_hitl.session_id || 'nouvelle' }}</code>)</strong>
-              <span class="badge b-hitl">
-                {{ currentAgent.replicas === 0 ? '💤 POD HIBERNÉ (0% CPU)' : '🟢 POD ACTIF SUR ' + (currentAgent.pod ? currentAgent.pod.node : '') }}
+              <strong>🛡️ {{ L('Arbitrage Humain Requis', 'Human Approval Required (HITL)') }} (SQLite Session: <code>{{ currentAgent.pending_hitl.session_id || 'new' }}</code>)</strong>
+              <span class="badge b-hitl" id="hitl-pod-badge">
+                {{ currentAgent.replicas === 0 ? L('💤 POD HIBERNÉ (0% CPU)', '💤 POD HIBERNATED (0% CPU)') : L('🟢 POD ACTIF SUR ', '🟢 POD ACTIVE ON ') + (currentAgent.pod ? currentAgent.pod.node : '') }}
               </span>
             </div>
             <div style="background:white; border:1px solid #fde68a; border-radius:6px; padding:10px; font-size:12.5px; white-space:pre-wrap; max-height:180px; overflow-y:auto; margin-bottom:8px;">{{ currentAgent.pending_hitl.question }}</div>
             <input
               type="text"
               v-model="hitlReplyText"
-              placeholder="Votre réponse ou ajustement pour la reprise (optionnel — par défaut : approuve et lance l'implémentation)..."
+              :placeholder="L('Votre réponse ou ajustement pour la reprise (optionnel — par défaut : approuve et lance l\'implémentation)...', 'Optional feedback or adjustment before resuming (default: approve plan and build)...')"
               style="margin-bottom:8px;"
             >
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-              <label style="display:flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;">
-                <input type="checkbox" v-model="hitlMigratePeer">
-                <strong>🔀 Forcer le réveil sur l'autre nœud K3s</strong> (démontrer la reprise SQLite après bascule de VM)
+              <label style="display:flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;" id="lbl-hitl-migrate">
+                <input type="checkbox" id="chk-hitl-migrate" v-model="hitlMigratePeer">
+                <strong>🔀 {{ L('Forcer le réveil sur l\'autre nœud K3s', 'Force wake-up on peer K3s node') }}</strong> {{ L('(démontrer la reprise SQLite après bascule de VM)', '(demonstrate SQLite & PVC failover)') }}
               </label>
               <div style="display:flex; gap:8px;">
-                <button class="btn-green" @click="submitHitl(true)">
-                  ✓ Approuver & Exécuter l'implémentation
+                <button class="btn-green" id="btn-hitl-approve" @click="submitHitl(true)">
+                  {{ L('✓ Approuver & Exécuter l\'implémentation', '✓ Approve & Build Implementation') }}
                 </button>
                 <button class="btn-red" @click="submitHitl(false)">
-                  ✗ Rejeter
+                  {{ L('✗ Rejeter', '✗ Reject') }}
                 </button>
               </div>
             </div>
           </div>
 
           <!-- LIVE WORKING BANNER -->
-          <div v-if="currentAgent.status === 'working'" style="background:#dcfce7; border-bottom:1px solid #86efac; padding:8px 18px; font-size:12.5px; color:#166534; display:flex; justify-content:space-between; align-items:center;">
-            <span>⚙️ <strong>Agent en cours de travail :</strong> {{ currentAgent.current_step || 'Exécution OpenCode...' }}</span>
+          <div v-if="currentAgent.status === 'working'" id="working-banner" style="background:#dcfce7; border-bottom:1px solid #86efac; padding:8px 18px; font-size:12.5px; color:#166534; display:flex; justify-content:space-between; align-items:center;">
+            <span>⚙️ <strong>{{ L('Agent en cours de travail :', 'Agent working:') }}</strong> {{ fmtStep(currentAgent.current_step) || L('Exécution OpenCode...', 'Running OpenCode...') }}</span>
             <div style="display:flex; gap:8px; align-items:center;">
-              <span class="badge b-working">STREAMING NDJSON ACTIF</span>
-              <button class="btn-red btn-sm" @click="agentInfraOp('stop')">⏹️ Stopper la tâche</button>
+              <span class="badge b-working">{{ L('STREAMING NDJSON ACTIF', 'LIVE NDJSON STREAM') }}</span>
+              <button class="btn-red btn-sm" @click="agentInfraOp('stop')">{{ L('⏹️ Stopper la tâche', '⏹️ Stop Task') }}</button>
             </div>
           </div>
 
           <!-- FEED TIMELINE -->
           <div class="feed-scroll" ref="feedScroll">
             <div v-if="currentAgent.feed.length === 0" style="text-align:center; color:#64748b; padding:40px 20px; font-size:13px;">
-              Aucun événement dans le flux de <strong>{{ currentAgent.name }}</strong>.<br>
-              Utilisez un scénario rapide ci-dessous ou envoyez une instruction libre pour démarrer ou reprendre une session SQLite.
+              {{ L('Aucun événement dans le flux de', 'No events yet for') }} <strong>{{ currentAgent.name }}</strong>.<br>
+              {{ L('Utilisez un scénario rapide ci-dessous ou envoyez une instruction libre pour démarrer ou reprendre une session SQLite.', 'Send a prompt below to wake the agent (0 → 1) and start or resume a persistent SQLite session.') }}
             </div>
 
             <div
@@ -2333,50 +2364,52 @@ def serve_ui():
             >
               <div style="display:flex; justify-content:space-between; font-size:11px; opacity:0.75; margin-bottom:4px;">
                 <span>
-                  <strong v-if="item.kind === 'user'">👤 Opérateur</strong>
+                  <strong v-if="item.kind === 'user'">👤 {{ L('Opérateur', 'Operator') }}</strong>
                   <strong v-else-if="item.kind === 'assistant'">🤖 {{ currentAgent.name }}</strong>
-                  <strong v-else-if="item.kind === 'reasoning'">🧠 Réflexion LLM ({{ currentAgent.name }})</strong>
-                  <strong v-else-if="item.kind === 'tool'">🔧 Outil OpenCode ({{ item.tool }})</strong>
-                  <strong v-else-if="item.kind === 'hitl'">🛡️ Arbitrage HITL</strong>
-                  <strong v-else-if="item.kind === 'infra'">☸️ Orchestrateur K8s / Longhorn</strong>
-                  <strong v-else>⚠️ Diagnostic / Erreur</strong>
-                  <span v-if="item.node"> · nœud <code>{{ item.node }}</code></span>
+                  <strong v-else-if="item.kind === 'reasoning'">🧠 {{ L('Réflexion LLM', 'LLM Reasoning') }} ({{ currentAgent.name }})</strong>
+                  <strong v-else-if="item.kind === 'tool'">🔧 {{ L('Outil OpenCode', 'OpenCode Tool') }} ({{ item.tool }})</strong>
+                  <strong v-else-if="item.kind === 'hitl'">🛡️ {{ L('Arbitrage HITL', 'HITL Gate') }}</strong>
+                  <strong v-else-if="item.kind === 'infra'">☸️ {{ L('Orchestrateur K8s / Longhorn', 'K8s / Longhorn Orchestrator') }}</strong>
+                  <strong v-else>⚠️ {{ L('Diagnostic / Erreur', 'Diagnostic / Error') }}</strong>
+                  <span v-if="item.node"> · {{ L('nœud', 'node') }} <code>{{ item.node }}</code></span>
                   <span v-if="item.session_id"> · session <code>{{ item.session_id }}</code></span>
                 </span>
                 <span>{{ item.ts }}</span>
               </div>
-              <div style="white-space:pre-wrap;">{{ item.text }}</div>
+              <div style="white-space:pre-wrap;">{{ fmtFeed(item.text) }}</div>
               <pre v-if="item.output" class="code-block">{{ item.output }}</pre>
             </div>
           </div>
 
           <!-- BOTTOM COMPOSER -->
-          <div class="composer">
+          <div class="composer" id="composer">
             <div class="preset-row">
-              <span style="font-size:11.5px; color:#64748b; align-self:center; margin-right:4px;">Exemples :</span>
-              <span class="preset-chip" @click="applyPreset(4)">🌐 Site Web DevOps (index.html + CSS moderne)</span>
+              <span style="font-size:11.5px; color:#64748b; align-self:center; margin-right:4px;">{{ L('Exemples :', 'Examples:') }}</span>
+              <span class="preset-chip" @click="applyPreset(4)">{{ L('🌐 Site Web DevOps (index.html + CSS moderne)', '🌐 DevOps Website (index.html + modern CSS)') }}</span>
               <span class="preset-chip" @click="applyPreset(1)">📦 Rate-Limiter TS + 5 tests (bun test)</span>
-              <span class="preset-chip" @click="applyPreset(2)">🛡️ Penalty Box Circuit-Breaker (Mode HITL + Hibernate)</span>
+              <span class="preset-chip" @click="applyPreset(2)">{{ L('🛡️ Penalty Box Circuit-Breaker (Mode HITL + Hibernate)', '🛡️ Circuit-Breaker (HITL + Hibernate)') }}</span>
             </div>
 
             <div style="display:flex; gap:10px; align-items:flex-start;">
               <textarea
+                id="composer-input"
                 v-model="composerPrompt"
-                placeholder="Écrivez une instruction pour l'agent (ex: 'Fais-moi un mini site web tech sur des sujets DevOps dans index.html')..."
+                :placeholder="L('Écrivez une instruction pour l\'agent (ex: \'Fais-moi un mini site web tech sur des sujets DevOps dans index.html\')...', 'Write a task for the agent (e.g. \'Build a clean interactive website explaining Passkeys vs PAT & 2FA in index.html\')...')"
                 style="min-height:58px; flex:1;"
                 @keydown.ctrl.enter="sendMessage"
               ></textarea>
-              <div style="display:flex; flex-direction:column; gap:6px; width:235px;">
-                <select v-model="composerMode" style="font-size:12px; padding:6px;">
-                  <option value="auto">⚡ Mode Direct (Exécution)</option>
-                  <option value="hitl_plan">🛡️ Mode HITL (Plan → Pause 0% CPU → Exécution)</option>
+              <div style="display:flex; flex-direction:column; gap:6px; width:245px;">
+                <select id="composer-mode" v-model="composerMode" style="font-size:12px; padding:6px;">
+                  <option value="auto">{{ L('⚡ Mode Direct (Exécution)', '⚡ Direct Mode (Build)') }}</option>
+                  <option value="hitl_plan">{{ L('🛡️ Mode HITL (Plan → Pause 0% CPU → Exécution)', '🛡️ HITL Mode (Plan → Sleep 0% CPU → Build)') }}</option>
                 </select>
                 <button
+                  id="btn-send-prompt"
                   :class="composerMode === 'hitl_plan' ? 'btn-purple' : ''"
                   @click="sendMessage"
                   :disabled="!composerPrompt.trim() || currentAgent.status === 'working'"
                 >
-                  {{ currentAgent.status === 'working' ? '⏳ Agent en travail...' : (composerMode === 'hitl_plan' ? (currentAgent.replicas === 0 ? '🛡️ Réveiller (0→1) & Lancer HITL' : '🛡️ Lancer avec HITL') : (currentAgent.replicas === 0 ? '🚀 Réveiller (0→1) & Envoyer' : '🚀 Envoyer à l’agent')) }}
+                  {{ currentAgent.status === 'working' ? L('⏳ Agent en travail...', '⏳ Agent working...') : (composerMode === 'hitl_plan' ? (currentAgent.replicas === 0 ? L('🛡️ Réveiller (0→1) & Lancer HITL', '🛡️ Wake (0→1) & Run HITL') : L('🛡️ Lancer avec HITL', '🛡️ Run with HITL')) : (currentAgent.replicas === 0 ? L('🚀 Réveiller (0→1) & Envoyer', '🚀 Wake (0→1) & Send') : L('🚀 Envoyer à l’agent', '🚀 Send to Agent'))) }}
                 </button>
               </div>
             </div>
@@ -2384,53 +2417,57 @@ def serve_ui():
         </div>
 
         <!-- RIGHT: WORKSPACE FILES (OFFLINE-CAPABLE) & SQLITE SESSION TRANSCRIPTS -->
-        <div class="inspector-column">
-          <div class="inspector-section">
+        <div class="inspector-column" id="inspector-column">
+          <div class="inspector-section" id="workspace-section">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-              <h4 style="margin:0;">📸 Snapshot Control Plane : <code>/data/workspace</code></h4>
+              <h4 style="margin:0;">📸 {{ L('Snapshot Control Plane :', 'Control Plane Snapshot:') }} <code>/data/workspace</code></h4>
               <div style="display:flex; gap:5px; flex-wrap:wrap;">
                 <a
                   v-if="currentAgent.workspace_files.length > 0"
                   :href="`/api/agents/${currentAgent.name}/workspace/download-zip`"
                   class="btn-link btn-outline btn-sm"
-                  title="Télécharger tous les artefacts et transcripts en .zip"
+                  :title="L('Télécharger tous les artefacts et transcripts en .zip', 'Download workspace artifacts & SQLite transcript as .zip')"
                 >⬇️ .zip</a>
-                <button class="btn-outline btn-sm" @click="cleanAgentWorkspace" :disabled="busyTest" title="Réinitialiser le workspace">🗑️</button>
+                <button class="btn-outline btn-sm" @click="cleanAgentWorkspace" :disabled="busyTest" :title="L('Réinitialiser le workspace', 'Reset workspace')">🗑️</button>
               </div>
             </div>
             <div style="font-size:11px; color:#475569; margin-bottom:8px; background:#f8fafc; padding:6px 8px; border-radius:5px; border:1px solid #e2e8f0;">
               <div v-if="currentAgent.replicas > 0 && currentAgent.pod && currentAgent.pod.ready">
-                🟢 <strong>Pod Actif (<code>1/1</code>) :</strong> Synchronisé à la transition <code>WORKING → IDLE</code> (<strong>Snapshot #1</strong>) + lecture directe sur le PVC Longhorn.
+                <span v-if="!isEn">🟢 <strong>Pod Actif (<code>1/1</code>) :</strong> Synchronisé à la transition <code>WORKING → IDLE</code> (<strong>Snapshot #1</strong>) + lecture directe sur le PVC Longhorn.</span>
+                <span v-else>🟢 <strong>Pod Active (<code>1/1</code>):</strong> Synced on <code>WORKING → IDLE</code> (<strong>Snapshot #1</strong>) + live Longhorn PVC mount.</span>
               </div>
               <div v-else>
-                💤 <strong>Pod en Hibernation (<code>0/1</code>, PVC détaché) :</strong> Servi depuis le <strong>Snapshot Control Plane</strong> (disponible hors-ligne).
+                <span v-if="!isEn">💤 <strong>Pod en Hibernation (<code>0/1</code>, PVC détaché) :</strong> Servi depuis le <strong>Snapshot Control Plane</strong> (disponible hors-ligne).</span>
+                <span v-else>💤 <strong>Pod Hibernated (<code>0/1</code>, PVC detached):</strong> Served from <strong>Control Plane Snapshot</strong> (offline-ready).</span>
               </div>
             </div>
             <div v-if="currentAgent.workspace_files.length === 0" style="font-size:12px; color:#64748b;">
-              Aucun fichier généré dans <code>/data/workspace</code>.
+              {{ L('Aucun fichier généré dans', 'No files generated yet in') }} <code>/data/workspace</code>.
             </div>
             <div
               v-for="f in currentAgent.workspace_files"
               :key="f.name"
+              class="ws-file-row"
+              :data-file="f.name"
               style="display:flex; justify-content:space-between; align-items:center; padding:5px 0; border-bottom:1px dashed #e2e8f0; font-size:12.5px;"
             >
               <a href="#" @click.prevent="inspectFile(f.name)" style="color:#2563eb; font-weight:600; text-decoration:none;">📄 {{ f.name }}</a>
               <div style="display:flex; align-items:center; gap:5px;">
-                <a v-if="f.name.endsWith('.html')" :href="`/preview/${currentAgent.name}/${f.name}`" target="_blank" style="font-size:11px; color:#16a34a; font-weight:700; text-decoration:none;" title="Prévisualiser dans le navigateur">🌐 Ouvrir ↗</a>
-                <button class="btn-outline btn-sm" style="padding:2px 6px; font-size:10.5px;" @click="copyFileByName(f.name)" title="Copier le contenu dans le presse-papiers">
-                  {{ copiedKey === f.name ? '✓ Copié' : '📋' }}
+                <a v-if="f.name.endsWith('.html')" :href="`/preview/${currentAgent.name}/${f.name}`" target="_blank" style="font-size:11px; color:#16a34a; font-weight:700; text-decoration:none;">🌐 {{ L('Ouvrir ↗', 'Open ↗') }}</a>
+                <button class="btn-outline btn-sm" style="padding:2px 6px; font-size:10.5px;" @click="copyFileByName(f.name)">
+                  {{ copiedKey === f.name ? L('✓ Copié', '✓ Copied') : '📋' }}
                 </button>
-                <a :href="`/api/agents/${currentAgent.name}/workspace/download?name=${encodeURIComponent(f.name)}`" class="btn-link btn-outline btn-sm" style="padding:2px 6px; font-size:10.5px;" title="Télécharger ce fichier">⬇️</a>
-                <span style="color:#64748b; font-size:11px;">{{ f.size }} o</span>
+                <a :href="`/api/agents/${currentAgent.name}/workspace/download?name=${encodeURIComponent(f.name)}`" class="btn-link btn-outline btn-sm" style="padding:2px 6px; font-size:10.5px;">⬇️</a>
+                <span style="color:#64748b; font-size:11px;">{{ f.size }} {{ L('o', 'B') }}</span>
               </div>
             </div>
 
-            <div v-if="inspectedFile" style="margin-top:10px;">
+            <div v-if="inspectedFile" id="inspected-file-box" style="margin-top:10px;">
               <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px;">
                 <strong style="font-size:12px;"><code>{{ inspectedFile.name }}</code> <span class="badge b-idle">{{ inspectedFile.source }}</span></strong>
                 <div style="display:flex; gap:5px;">
                   <button class="btn-outline btn-sm" @click="copyToClipboard(inspectedFile.content, 'viewer')">
-                    {{ copiedKey === 'viewer' ? '✓ Copié !' : '📋 Copier' }}
+                    {{ copiedKey === 'viewer' ? L('✓ Copié !', '✓ Copied!') : L('📋 Copier', '📋 Copy') }}
                   </button>
                   <a :href="`/api/agents/${currentAgent.name}/workspace/download?name=${encodeURIComponent(inspectedFile.name)}`" class="btn-link btn-outline btn-sm">⬇️ Download</a>
                   <button class="btn-outline btn-sm" @click="inspectedFile = null">✕</button>
@@ -2440,20 +2477,22 @@ def serve_ui():
             </div>
           </div>
 
-          <div class="inspector-section">
-            <h4>🗄️ Sessions SQLite (<code>/data/opencode.db</code>)</h4>
+          <div class="inspector-section" id="sqlite-section">
+            <h4>🗄️ {{ L('Sessions SQLite', 'SQLite Sessions') }} (<code>/data/opencode.db</code>)</h4>
             <div style="font-size:11px; color:#475569; margin-bottom:8px; background:#f8fafc; padding:6px 8px; border-radius:5px; border:1px solid #e2e8f0;">
-              Base <strong>SQLite WAL</strong> sur bloc Longhorn <code>ReadWriteOncePod</code> (résiliente à la perte d'un nœud K3s). Synchronisée vers le Control Plane à chaque fin de tâche et avant hibernation.
+              <span v-if="!isEn">Base <strong>SQLite WAL</strong> sur bloc Longhorn <code>ReadWriteOncePod</code> (résiliente à la perte d'un nœud K3s). Synchronisée vers le Control Plane à chaque fin de tâche et avant hibernation.</span>
+              <span v-else><strong>SQLite WAL</strong> database on Longhorn <code>ReadWriteOncePod</code> block storage (node-failover resilient). Synced to Control Plane after every turn and before hibernation.</span>
               <a href="#" @click.prevent="openDocModal('overview')" style="color:#2563eb; font-weight:600; text-decoration:none; display:inline-block; margin-top:2px;">
-                📖 Voir l'Overview d'architecture →
+                {{ L('📖 Voir l\'Overview d\'architecture →', '📖 View Architecture Overview →') }}
               </a>
             </div>
             <div v-if="currentAgent.sqlite_sessions.length === 0" style="font-size:12px; color:#64748b;">
-              Aucune session enregistrée dans SQLite.
+              {{ L('Aucune session enregistrée dans SQLite.', 'No sessions recorded in SQLite yet.') }}
             </div>
             <div
               v-for="s in currentAgent.sqlite_sessions"
               :key="s.id"
+              class="sqlite-session-card"
               @click="openSessionTranscript(s.id)"
               style="padding:7px 9px; border:1px solid #cbd5e1; border-radius:6px; background:white; margin-bottom:6px; font-size:11.5px; cursor:pointer;"
             >
@@ -2476,18 +2515,18 @@ def serve_ui():
       <div class="modal-header">
         <div>
           <h3 style="margin:0; font-size:16px;" v-if="traceModalMode === 'session'">
-            🗄️ Transcript Complet Session SQLite <code>{{ selectedTranscriptSessionId }}</code> ({{ currentAgent.name }})
+            🗄️ {{ L('Transcript Complet Session SQLite', 'Full SQLite Session Transcript') }} <code>{{ selectedTranscriptSessionId }}</code> ({{ currentAgent.name }})
           </h3>
           <h3 style="margin:0; font-size:16px;" v-else>
-            📜 Diagnostic Kubernetes & Événements Pod/PVC ({{ currentAgent.name }})
+            📜 {{ L('Diagnostic Kubernetes & Événements Pod/PVC', 'Kubernetes Pod & PVC Diagnostics') }} ({{ currentAgent.name }})
           </h3>
         </div>
-        <button class="btn-outline btn-sm" @click="traceModalOpen = false">Fermer ✕</button>
+        <button class="btn-outline btn-sm" @click="traceModalOpen = false">{{ L('Fermer ✕', 'Close ✕') }}</button>
       </div>
       <div class="modal-body">
         <div v-if="traceModalMode === 'session'">
           <div v-if="transcriptSteps.length === 0" style="color:#64748b; font-size:13px;">
-            Aucune étape enregistrée pour cette session.
+            {{ L('Aucune étape enregistrée pour cette session.', 'No steps recorded for this session.') }}
           </div>
           <div v-for="(st, idx) in transcriptSteps" :key="idx" class="feed-item" :class="'feed-' + st.role" style="margin-bottom:8px;">
             <div style="font-size:11px; font-weight:700; margin-bottom:4px; opacity:0.8;">
@@ -2499,11 +2538,11 @@ def serve_ui():
           </div>
         </div>
         <div v-else>
-          <h4>Événements Kubernetes récents (Namespace <code>agent-lab</code>)</h4>
+          <h4>{{ L('Événements Kubernetes récents', 'Recent Kubernetes Events') }} (Namespace <code>agent-lab</code>)</h4>
           <pre class="code-block">{{ k8sLogs.events }}</pre>
-          <h4 style="margin-top:12px;">État du PVC Longhorn (<code>{{ currentAgent.name }}-storage</code>)</h4>
+          <h4 style="margin-top:12px;">{{ L('État du PVC Longhorn', 'Longhorn PVC Status') }} (<code>{{ currentAgent.name }}-storage</code>)</h4>
           <pre class="code-block">{{ k8sLogs.pvc_describe }}</pre>
-          <h4 style="margin-top:12px;">État du Pod</h4>
+          <h4 style="margin-top:12px;">{{ L('État du Pod', 'Pod Status') }}</h4>
           <pre class="code-block">{{ k8sLogs.pod_describe }}</pre>
         </div>
       </div>
@@ -2511,25 +2550,27 @@ def serve_ui():
   </div>
 
   <!-- 4. MODAL: CREATE / EDIT AGENT FROM YAML BOILERPLATE + KEDA SCALEDOBJECT -->
-  <div v-if="yamlModalOpen" class="modal-backdrop" @click.self="yamlModalOpen = false">
+  <div v-if="yamlModalOpen" class="modal-backdrop" id="yaml-modal" @click.self="yamlModalOpen = false">
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <h3 style="margin:0; font-size:16px;">📄 Déclaration d'Agent par Manifeste YAML (<code>kind: DurableAgent</code>)</h3>
+          <h3 style="margin:0; font-size:16px;">📄 {{ L("Déclaration d'Agent par Manifeste YAML", "Declarative Agent Specification") }} (<code>kind: DurableAgent</code>)</h3>
           <div style="font-size:12px; color:#64748b; margin-top:2px;">
-            Provisionne automatiquement dans Kubernetes : <code>PersistentVolumeClaim</code> Longhorn RWOP (<code>agent-longhorn</code>) + <code>ConfigMap</code> OpenCode + <code>Deployment</code> + politique <code>Auto-Hibernate / KEDA</code>.
+            <span v-if="!isEn">Provisionne automatiquement dans Kubernetes : <code>PersistentVolumeClaim</code> Longhorn RWOP (<code>agent-longhorn</code>) + <code>ConfigMap</code> OpenCode + <code>Deployment</code> + politique <code>Auto-Hibernate / KEDA</code>.</span>
+            <span v-else>Automatically provisions in Kubernetes: Longhorn RWOP <code>PersistentVolumeClaim</code> (<code>agent-longhorn</code>) + OpenCode <code>ConfigMap</code> + <code>Deployment</code> (<code>replicas: 0</code>) + <code>Auto-Hibernate / KEDA</code> policy.</span>
           </div>
         </div>
-        <button class="btn-outline btn-sm" @click="yamlModalOpen = false">Fermer ✕</button>
+        <button class="btn-outline btn-sm" @click="yamlModalOpen = false">{{ L('Fermer ✕', 'Close ✕') }}</button>
       </div>
       <div class="modal-body">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
           <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-            <span style="font-size:12px; font-weight:600;">Boilerplates YAML :</span>
+            <span style="font-size:12px; font-weight:600;">{{ L('Boilerplates YAML :', 'YAML Templates:') }}</span>
             <button
               v-for="bp in boilerplates"
               :key="bp.id"
               class="btn-outline btn-sm"
+              :data-bp="bp.name"
               @click="yamlEditorContent = bp.yaml; yamlTab = 'agent'"
             >
               📋 {{ bp.name }} ({{ bp.role }})
@@ -2537,17 +2578,17 @@ def serve_ui():
           </div>
           <div v-if="generatedK8sYaml" style="display:flex; gap:4px;">
             <button class="btn-sm" :class="yamlTab === 'agent' ? '' : 'btn-outline'" @click="yamlTab = 'agent'">1. DurableAgent YAML</button>
-            <button class="btn-sm" :class="yamlTab === 'k8s' ? '' : 'btn-outline'" @click="yamlTab = 'k8s'">2. Manifestes K8s & KEDA générés</button>
+            <button class="btn-sm" :class="yamlTab === 'k8s' ? '' : 'btn-outline'" @click="yamlTab = 'k8s'">{{ L('2. Manifestes K8s & KEDA générés', '2. Generated K8s & KEDA Manifests') }}</button>
           </div>
         </div>
 
-        <textarea v-if="yamlTab === 'agent'" v-model="yamlEditorContent" class="yaml-editor"></textarea>
+        <textarea v-if="yamlTab === 'agent'" id="yaml-editor" v-model="yamlEditorContent" class="yaml-editor"></textarea>
         <textarea v-else v-model="generatedK8sYaml" class="yaml-editor" readonly></textarea>
 
         <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">
-          <button class="btn-outline" @click="yamlModalOpen = false">Annuler</button>
-          <button class="btn-green" @click="applyAgentYaml" :disabled="busyYaml">
-            {{ busyYaml ? '⏳ Application dans Kubernetes...' : '🚀 Appliquer & Déployer dans K3s (kubectl apply)' }}
+          <button class="btn-outline" @click="yamlModalOpen = false">{{ L('Annuler', 'Cancel') }}</button>
+          <button class="btn-green" id="btn-apply-yaml" @click="applyAgentYaml" :disabled="busyYaml">
+            {{ busyYaml ? L('⏳ Application dans Kubernetes...', '⏳ Applying to Kubernetes...') : L('🚀 Appliquer & Déployer dans K3s (kubectl apply)', '🚀 Apply & Deploy to K3s (kubectl apply)') }}
           </button>
         </div>
       </div>
@@ -2877,6 +2918,7 @@ const { createApp } = Vue;
 createApp({
   data() {
     return {
+      isEn: new URLSearchParams(window.location.search).get('lang') === 'en',
       vms: {},
       hostRamGb: 8,
       agents: [],
@@ -2921,6 +2963,45 @@ createApp({
     }
   },
   methods: {
+    L(fr, en) {
+      return this.isEn ? en : fr;
+    },
+    fmtStep(s) {
+      if (!this.isEn || !s) return s;
+      return s
+        .replace(/Vérification du Pod Kubernetes \(mode ([^)]+)\)\.\.\./g, 'Checking Kubernetes Pod (mode $1)...')
+        .replace(/Réveil du Pod \(0 → 1\) & attachement du PVC Longhorn\.\.\./g, 'Waking Pod (0 → 1) & attaching Longhorn PVC...')
+        .replace(/Démarrage OpenCode \(([^)]+)\) sur ([^.]+)\.\.\./g, 'Starting OpenCode ($1) on $2...')
+        .replace(/Exécution outil : /g, 'Running tool: ')
+        .replace(/Réflexion LLM\.\.\./g, 'LLM reasoning...')
+        .replace(/En attente de validation humaine \(HITL\)/g, 'Waiting for human approval (HITL)');
+    },
+    fmtFeed(text) {
+      if (!this.isEn || !text) return text;
+      return text
+        .replace(/📦 Agent '([^']+)' déployé\/mis à jour depuis le manifeste YAML \(PVC ([^ ]+) sur StorageClass ([^,]+), Auto-Hibernate=([^,]+), Cooldown=([^)]+)\)\./g,
+          "📦 Agent '$1' deployed from YAML spec (PVC $2 on StorageClass $3, Auto-Hibernate=$4, Cooldown=$5).")
+        .replace(/⚡ Pod en hibernation \(0\/1\) — Réveil automatique et attachement du volume Longhorn RWOP\.\.\./g,
+          '⚡ Pod hibernated (0/1) — Auto-waking Pod & attaching Longhorn RWOP volume...')
+        .replace(/⚡ Agent réveillé \(0 → 1\) sur le nœud ([^ ]+) en (\d+) ms \(PVC Longhorn attaché\)\./g,
+          '⚡ Agent woken (0 → 1) on node $1 in $2 ms (Longhorn PVC attached).')
+        .replace(/💤 Suspension HITL Zero-Waste : Pod mis en hibernation \(replicas=0, 0% CPU\/RAM\) pendant la réflexion de l'opérateur\. La session SQLite est persistée sur Longhorn et mise en cache\./g,
+          '💤 Zero-Waste HITL Pause: Pod scaled to 0 (0% CPU/RAM) while waiting for operator approval. SQLite session & workspace synced to Control Plane snapshot.')
+        .replace(/💤 Agent mis en hibernation \(replicas=0, 0% CPU\/RAM\) en (\d+) ms \(sessions SQLite & fichiers mis en cache pour consultation hors-ligne\)\./g,
+          '💤 Agent hibernated (replicas=0, 0% CPU/RAM) in $1 ms (SQLite sessions & workspace synced to offline Control Plane snapshot).')
+        .replace(/💤 Auto-Hibernate \(KEDA Cooldown (\d+)s d'inactivité atteint\) : snapshot local des fichiers\/sessions SQLite puis scale-to-zero \(1 → 0\)\./g,
+          '💤 Auto-Hibernate (KEDA Cooldown $1s reached): final preStop snapshot of SQLite & workspace, then scale-to-zero (1 → 0).')
+        .replace(/✅ Approbation humaine reçue — Reprise de la session SQLite ([^ ]+) \(mode build\)/g,
+          '✅ Human approval received — Resuming SQLite session $1 (--agent build)')
+        .replace(/🔀 Option mobilité activée : Cordon du nœud initial `([^`]+)` pour forcer le réveil ou la bascule sur l'autre nœud K3s\.\.\./g,
+          '🔀 Node mobility enabled: cordoning initial node `$1` to force wake-up on the peer K3s node...')
+        .replace(/⚡ Réveil post-HITL sur le nœud pair K3s avec rattachement du PVC Longhorn\.\.\./g,
+          '⚡ Post-HITL wake-up on peer K3s node with Longhorn PVC re-attachment...')
+        .replace(/✓ Validation HITL reçue \(Approuvé — Lancement de l’exécution\)\. Reprise de la session SQLite `([^`]+)`\.\.\./g,
+          '✓ HITL approval received (Approved — Launching build). Resuming SQLite session `$1`...')
+        .replace(/🔀 Bascule de nœud demandée : réveil sur l'autre nœud K3s pour démontrer la mobilité du PVC Longhorn\./g,
+          '🔀 Peer node failover requested: waking on peer K3s node to verify Longhorn PVC & SQLite mobility.');
+    },
     countByStatus(st) {
       return this.agents.filter(a => a.status === st).length;
     },

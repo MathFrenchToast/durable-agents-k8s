@@ -1,10 +1,10 @@
 # An Always-On Agent Platform in Just Under 1,000 Lines of Code
 
 Anyone can run one or more agents locally on a workstation: they execute the requested task and can notify you when they need human input, but the moment you close your laptop, everything stops.
-Durable execution requires a platform that keeps your agents running 24/7. Hyperscalers have been building out managed agentic platforms in recent months (*Amazon Bedrock*, *Gemini Agent Platform*, *Azure AI Foundry*), which brings up the same trade-offs as any cloud service: cost, control, sovereignty, and security.
+Current use cases require a platform that keeps your agents running 24/7. Hyperscalers have been building out managed agentic platforms in recent months (*Amazon Bedrock*, *Gemini Agent Platform*, *Azure AI Foundry*), which brings up the same trade-offs as any cloud service: cost, control, sovereignty, and security.
 Now that Kubernetes is widely adopted, it is possible to build a scalable, low-cost platform like this without reinventing the wheel.
 
-The goal of this project is to build an AI agent execution foundation on Kubernetes by combining the open-source **OpenCode** harness with standard cloud-native building blocks, keeping control over data hosting, isolation, the agentic loop (including Human-in-the-Loop, or HITL), and runtime costs.
+The goal of this project is to build an AI agent execution foundation on Kubernetes by combining the open-source **OpenCode** harness with standard cloud-native building blocks, keeping control over data hosting, isolation, the agentic loop (including Human-in-the-Loop and event triggers), and runtime costs.
 
 At a high level:
 - a *Control Plane* handling the agent state machine and workspace access,
@@ -129,7 +129,9 @@ During the `WORKING` phase, the console displays OpenCode's live **NDJSON** stre
 
 ---
 
-## 3. Examples
+## 3. Some more details
+
+If you want to look under the hood, this section covers key details of the Control Plane.
 
 ### 1. Agent template definition file (`kind: DurableAgent`)
 
@@ -224,6 +226,8 @@ On an Ubuntu 26.04 LTS host running two K3s VMs and Longhorn CSI (with 2 replica
 
 All code, Kubernetes manifests, and scripts are available in the [`k8s-opencode/agent-platform-lab/`](https://github.com/MathFrenchToast/durable-agents-k8s/tree/main/k8s-opencode/agent-platform-lab) directory of the repository.
 
+You can deploy this lab on a managed cluster, but since I wanted to test resilience to node loss, I chose to build a local cluster and write chaos-engineering scripts.
+
 ### Scope and Host Prerequisites
 
 The lab provisions two Ubuntu 24.04 LTS virtual machines (`agentlab-server` and `agentlab-worker`) forming a two-node **K3s** cluster with the **Longhorn** distributed storage engine:
@@ -262,7 +266,13 @@ cd durable-agents-k8s/k8s-opencode/agent-platform-lab
 
 ---
 
-## 6. References & Glossary
+## 6. Conclusion, References & Glossary
+
+I started from a clear need: having an always-on, reliable agent platform. My first attempt used a dedicated workflow with a durable execution layer (still available in the same repo), but that definitely went against the "don't reinvent the wheel" rule and only fit simple workflows.
+
+Moving to the OpenCode harness was straightforward, as it is well suited for containerization and API interaction.
+
+This gives us a solid basis to build on. Let me know if you are working on a similar project, or if you plan to use this code as a starting point or inspiration.
 
 ### References
 

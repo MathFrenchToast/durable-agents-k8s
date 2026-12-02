@@ -1,10 +1,10 @@
 # Une plateforme d'agents toujours up en un peu moins de 1 000 lignes de code
 
 On peut tous lancer sur son poste un ou plusieurs agents : ils vont faire la tâche demandée, éventuellement vous prévenir lorsqu'ils attendent une intervention de votre part, mais si vous fermez votre laptop, tout cela s'arrête.
-Pour pouvoir avoir une exécution durable, il faut une plateforme qui va faire tourner vos agents 24/7. Ces offres de plateformes agentiques se structurent ces derniers mois chez les hyperscalers (*Amazon Bedrock*, *Gemini Agent Platform*, ou *Azure AI Foundry*), mais les mêmes questions que pour le cloud se posent alors : coût, maîtrise, souveraineté, sécurité.
+Les usages actuels nécessitent une plateforme qui fasse tourner vos agents 24/7. Ces offres de plateformes agentiques se structurent ces derniers mois chez les hyperscalers (*Amazon Bedrock*, *Gemini Agent Platform*, ou *Azure AI Foundry*), mais les mêmes questions que pour le cloud se posent alors : coût, maîtrise, souveraineté, sécurité.
 Avec Kubernetes qui s'est démocratisé, il est maintenant possible de créer une telle plateforme, évolutive, peu coûteuse et sans réinventer la roue.
 
-Le but de ce projet est de construire un tel socle d'exécution d'agents IA sur une infrastructure Kubernetes en assemblant le harnais open-source **OpenCode** et des briques cloud-natives standards afin de maîtriser l'hébergement des données, le cloisonnement, la boucle agentique — y compris « l'humain dans la boucle » (HITL) — et les coûts d'exécution.
+Le but de ce projet est de construire un tel socle d'exécution d'agents IA sur une infrastructure Kubernetes en assemblant le harnais open-source **OpenCode** et des briques cloud-natives standards afin de maîtriser l'hébergement des données, le cloisonnement, la boucle agentique (y compris « l'humain dans la boucle » et les déclencheurs événementiels) et les coûts d'exécution.
 
 Dans les grandes lignes :
 - un *Control Plane* chargé d'assurer la machine à états des agents et l'accès à leur espace de travail,
@@ -129,7 +129,9 @@ Pendant la phase `WORKING`, la console affiche en direct le flux **NDJSON** d'Op
 
 ---
 
-## 3. Exemples
+## 3. Quelques détails supplémentaires
+
+Si vous souhaitez regarder sous le capot, cette section détaille le fonctionnement du Control Plane sur quelques points clés.
 
 ### 1. Fichier de définition d'un « patron » d'agent (`kind: DurableAgent`)
 
@@ -224,6 +226,8 @@ Sur un hôte Ubuntu 26.04 LTS hébergeant deux VMs K3s et Longhorn CSI (en 2 ré
 
 L'ensemble du code, des manifestes Kubernetes et des scripts est disponible dans le dossier [`k8s-opencode/agent-platform-lab/`](https://github.com/MathFrenchToast/durable-agents-k8s/tree/main/k8s-opencode/agent-platform-lab) du dépôt.
 
+Vous pouvez déployer ce lab sur un cluster managé, mais comme je voulais tester la résilience à la perte d'un nœud, j'ai choisi de monter un cluster local et d'écrire quelques scripts de *chaos engineering*.
+
 ### Périmètre et prérequis sur la machine hôte
 
 Le lab provisionne deux machines virtuelles Ubuntu 24.04 LTS (`agentlab-server` et `agentlab-worker`) formant un cluster **K3s** à deux nœuds avec le moteur de stockage distribué **Longhorn** :
@@ -262,7 +266,13 @@ cd durable-agents-k8s/k8s-opencode/agent-platform-lab
 
 ---
 
-## 6. Références & Glossaire
+## 6. Conclusion, Références & Glossaire
+
+Je suis parti d'un besoin clair : disposer d'une plateforme d'agents fiable et toujours disponible. Mon premier essai s'appuyait sur un workflow dédié avec une couche d'exécution durable (toujours disponible dans le même dépôt), mais cela allait à l'encontre du principe de ne pas réinventer la roue et ne convenait qu'à des workflows simples.
+
+Le passage au harnais OpenCode a été direct, car son architecture s'adapte bien à la conteneurisation et au pilotage par API.
+
+Cela constitue une bonne base pour aller plus loin. N'hésitez pas à me faire un retour si vous travaillez sur un projet similaire, ou si vous envisagez d'utiliser ce code comme point de départ ou source d'inspiration.
 
 ### Références
 

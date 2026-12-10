@@ -962,10 +962,14 @@ async def get_platform_docs():
     article_path = LAB_ROOT.parent / "article-k8s-eaia-plateform.md"
     user_guide_path = LAB_ROOT / "docs" / "USER_GUIDE.md"
     tech_stack_path = LAB_ROOT / "docs" / "TECHNICAL_STACK.md"
+    yaml_ref_path = LAB_ROOT / "docs" / "YAML_REFERENCE.md"
+    cronjob_path = LAB_ROOT / "examples" / "triggers" / "cronjob-morning-sre.yaml"
     return {
         "article_markdown": article_path.read_text(encoding="utf-8") if article_path.exists() else "",
         "user_guide_markdown": user_guide_path.read_text(encoding="utf-8") if user_guide_path.exists() else "",
         "technical_stack_markdown": tech_stack_path.read_text(encoding="utf-8") if tech_stack_path.exists() else "",
+        "yaml_reference_markdown": yaml_ref_path.read_text(encoding="utf-8") if yaml_ref_path.exists() else "",
+        "cronjob_example_yaml": cronjob_path.read_text(encoding="utf-8") if cronjob_path.exists() else "",
     }
 
 
@@ -2612,7 +2616,8 @@ def serve_ui():
           <button class="btn-sm" :class="docTab === 'overview' ? '' : 'btn-outline'" @click="docTab = 'overview'">🧭 1. Overview Architecture & POC</button>
           <button class="btn-sm" :class="docTab === 'user' ? '' : 'btn-outline'" @click="docTab = 'user'">👤 2. Documentation Utilisateur (Boutons)</button>
           <button class="btn-sm" :class="docTab === 'tech' ? '' : 'btn-outline'" @click="docTab = 'tech'">⚙️ 3. Documentation Technique & API</button>
-          <button class="btn-sm" :class="docTab === 'article' ? 'btn-purple' : 'btn-outline'" @click="docTab = 'article'">📰 4. Article Complet</button>
+          <button class="btn-sm" :class="docTab === 'yaml_ref' ? '' : 'btn-outline'" @click="docTab = 'yaml_ref'">📄 4. YAML &amp; Triggers (CronJob / Webhooks)</button>
+          <button class="btn-sm" :class="docTab === 'article' ? 'btn-purple' : 'btn-outline'" @click="docTab = 'article'">📰 5. Article Complet</button>
         </div>
 
         <!-- TAB 1: OVERVIEW ARCHITECTURE & POC -->
@@ -2893,7 +2898,31 @@ curl -X POST {{ baseUrl }}/api/agents/{{ currentAgent ? currentAgent.name : 'ope
 curl -X DELETE {{ baseUrl }}/api/agents/{{ currentAgent ? currentAgent.name : 'opencode-dev-website' }}</pre>
         </div>
 
-        <!-- TAB 4: ARTICLE COMPLET -->
+        <!-- TAB 4: YAML & TRIGGERS REFERENCE -->
+        <div v-if="docTab === 'yaml_ref'">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+            <div style="font-size:12.5px; color:#334155;">
+              📄 <code>k8s-opencode/agent-platform-lab/docs/YAML_REFERENCE.md</code> ·
+              <a href="https://github.com/MathFrenchToast/durable-agents-k8s/blob/main/k8s-opencode/agent-platform-lab/docs/YAML_REFERENCE.md" target="_blank" style="color:#2563eb; font-weight:700;">
+                🔗 GitHub Reference ↗
+              </a> ·
+              <a href="https://github.com/MathFrenchToast/durable-agents-k8s/tree/main/k8s-opencode/agent-platform-lab/examples/triggers" target="_blank" style="color:#2563eb; font-weight:700;">
+                ⚡ Trigger Examples ↗
+              </a>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn-outline btn-sm" @click="copyToClipboard(docContent.cronjob_example_yaml, 'cronjob_yaml')">
+                {{ copiedKey === 'cronjob_yaml' ? '✓ CronJob YAML copied!' : '⏰ Copy CronJob YAML' }}
+              </button>
+              <button class="btn-outline btn-sm" @click="copyToClipboard(docContent.yaml_reference_markdown, 'yaml_ref_md')">
+                {{ copiedKey === 'yaml_ref_md' ? '✓ Reference copied!' : '📋 Copy YAML Reference' }}
+              </button>
+            </div>
+          </div>
+          <pre class="code-block" style="max-height:520px; font-size:12px; line-height:1.5;">{{ docContent.yaml_reference_markdown }}</pre>
+        </div>
+
+        <!-- TAB 5: ARTICLE COMPLET -->
         <div v-if="docTab === 'article'">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
             <div style="font-size:12.5px; color:#334155;">
@@ -2948,7 +2977,7 @@ createApp({
       showLifecycleBar: true,
       docModalOpen: false,
       docTab: 'overview',
-      docContent: { article_markdown: '', adr_markdown: '' },
+      docContent: { article_markdown: '', adr_markdown: '', yaml_reference_markdown: '', cronjob_example_yaml: '' },
       baseUrl: window.location.origin,
       webhookTestPrompt: 'Événement externe reçu : vérifie les fichiers présents dans /data/workspace et génère un fichier status-event.md résumant l état du projet.'
     };

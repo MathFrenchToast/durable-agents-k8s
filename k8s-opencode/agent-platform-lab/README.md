@@ -1,6 +1,8 @@
 # Dossier de réalisation — OpenCode v2 sur K3s / Longhorn (laboratoire reproductible)
 
-**Statut : kit d'implémentation pour POC, non testé sur un hôte réel dans cet environnement.**
+**Statut : laboratoire POC reproductible, validé bout en bout sur hôte Ubuntu KVM/libvirt (K3s v1.31 + Longhorn v1.8 + OpenCode v2).** Non destiné tel quel à la production (voir `docs/ARCHITECTURE.md` et `docs/ADR.md`).
+
+> **Documentation de référence en ligne :** [YAML, API & Triggers Reference (`docs/YAML_REFERENCE.md`)](./docs/YAML_REFERENCE.md) · [Exemples CronJob & Webhooks (`examples/triggers/`)](./examples/triggers/) · [Article EN](../article-k8s-eaia-plateform.en.md) · [Article FR](../article-k8s-eaia-plateform.md)
 
 ## But
 
@@ -119,8 +121,10 @@ La StorageClass est en `Retain` : supprimer un PVC ne supprime pas automatiqueme
 - `bootstrap/` : installation K3s, Longhorn et du runtime.
 - `platform/` : namespace, StorageClass, PVC, ConfigMap, Deployment OpenCode v2.
 - `agents/` : templates déclaratifs d'agents (`kind: DurableAgent`).
+- `examples/triggers/` : exemples prêts à adapter pour le déclenchement planifié (`CronJob` `batch/v1`) et les événements externes (GitHub Actions, Alertmanager).
 - `app_chapeau/` : console web multi-agents (instanciation YAML, machine à états 4 étapes, snapshots `/data/workspace` + SQLite, simulateur d'événements API et guide interactif).
 - `tests/` : réveil, hibernation, migration et contrôle basique SQLite.
+- `docs/YAML_REFERENCE.md` : référence complète du schéma `kind: DurableAgent`, des manifestes K8s/KEDA générés, de l'API REST et des déclencheurs (`CronJob` & Webhooks).
 - `docs/ADR.md` : Architecture Decision Records (**ADR-001** Isolation 1 Agent = 1 Pod + 1 PVC RWOP, **ADR-002** Machine à états & Snapshots, **ADR-003** Découplage Définition / Réveil événementiel).
 - `docs/ARCHITECTURE.md` : décisions, limites et risques.
 - `docs/ROADMAP.md` : futur control plane, événements et HITL.

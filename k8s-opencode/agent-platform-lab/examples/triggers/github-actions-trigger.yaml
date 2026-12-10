@@ -1,0 +1,63 @@
+# External CI/CD Trigger — GitHub Actions Workflow Example
+#
+# Copy into `.github/workflows/agent-secops-review.yml` in a target repository.
+# Wakes the `opencode-secops` agent when a pull request is opened or updated
+# (or on manual dispatch) and requests an automated security review.
+#
+# Required repository secrets / variables:
+#   - vars.AGENT_CONTROL_PLANE_URL : HTTPS URL of your Control Plane gateway
+#   - secrets.AGENT_TRIGGER_TOKEN  : Scoped API key (production gateway auth, ADR-003)
+name: Trigger Durable SecOps Agent
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode (auto or hitl_plan)"
+        required: false
+        default: "hitl_plan"
+
+jobs:
+  dispatch-secops-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch event to Durable Agent Control Plane
+        env:
+          CONTROL_PLANE_URL: ${{ vars.AGENT_CONTROL_PLANE_URL }}
+          AGENT_TRIGGER_TOKEN: ${{ secrets.AGENT_TRIGGER_TOKEN }}
+          AGENT_NAME: opencode-secops
+          PR_NUMBER: ${{ github.event.pull_request.number || 'manual' }}
+          PR_TITLE: ${{ github.event.pull_request.title || 'Manual audit run' }}
+          REPO_FULL_NAME: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_MODE: ${{ github.event.inputs.mode || 'hitl_plan' }}
+        run: |
+          set -euo pipefail
+
+          # Build JSON safely via jq to avoid shell escaping issues with PR titles
+          PAYLOAD="$(jq -n \
+            --arg repo "$REPO_FULL_NAME" \
+            --arg pr "$PR_NUMBER" \
+            --arg title "$PR_TITLE" \
+            --arg sha "$HEAD_SHA" \
+            --arg mode "$RUN_MODE" \
+            '{
+              prompt: ("GitHub CI event on " + $repo + " (PR #" + $pr + " @ " + $sha + "): " + $title + ". Review changed files for security issues and write secops-report.md."),
+              mode: $mode,
+              continue_session: true,
+              hibernate_on_hitl: true
+            }')"
+
+          HTTP_CODE="$(curl -sS -o response.json -w '%{http_code}' \
+            --max-time 20 \
+            -X POST "${CONTROL_PLANE_URL}/api/agents/${AGENT_NAME}/message" \
+            -H "Content-Type: application/json" \
+            -H "X-Agent-Trigger-Token: ${AGENT_TRIGGER_TOKEN}" \
+            -d "${PAYLOAD}")"
+
+          echo "HTTP ${HTTP_CODE}: $(cat response.json)"
+          if [ "${HTTP_CODE}" -ne 200 ] && [ "${HTTP_CODE}" -ne 409 ]; then
+            exit 1
+          fi

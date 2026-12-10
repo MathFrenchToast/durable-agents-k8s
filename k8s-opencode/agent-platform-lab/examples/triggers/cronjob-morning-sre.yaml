@@ -1,0 +1,114 @@
+# Scheduled Agent Trigger — Kubernetes CronJob (batch/v1)
+#
+# Wakes the hibernated `opencode-sre` agent every weekday at 08:00 UTC to run
+# a morning workspace/infrastructure check via POST /api/agents/{name}/message.
+#
+# Lab usage:
+#   - By default in the KVM lab, the Control Plane runs on the host gateway
+#     (http://192.168.124.1:8000) if started with `--host 0.0.0.0`.
+#   - In an in-cluster deployment, point CONTROL_PLANE_URL to:
+#     http://app-chapeau.agent-lab.svc.cluster.local:8000
+#
+# Production authentication note (ADR-003):
+#   - This CronJob mounts a short-lived, audience-bound ServiceAccount token
+#     (expirationSeconds: 600, audience: "agent-control-plane") and sends it
+#     as an `Authorization: Bearer` header.
+#   - The lab Control Plane currently ignores this header; in production, the
+#     Control Plane validates it via Kubernetes `TokenReview` (authentication.k8s.io/v1)
+#     and authorizes the caller via `SubjectAccessReview`.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-cron-trigger
+  namespace: agent-lab
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: opencode-sre-morning-review
+  namespace: agent-lab
+  labels:
+    app.kubernetes.io/part-of: opencode-agent-platform
+    agent.platform/target-agent: opencode-sre
+spec:
+  schedule: "0 8 * * 1-5"
+  timeZone: "UTC"
+  # Prevent overlapping runs if a previous wake/task is still in progress
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 60
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/part-of: opencode-agent-platform
+            agent.platform/trigger: cronjob
+        spec:
+          serviceAccountName: agent-cron-trigger
+          automountServiceAccountToken: false
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: trigger
+              image: curlimages/curl:8.11.1
+              imagePullPolicy: IfNotPresent
+              securityContext:
+                runAsUser: 1000
+                runAsGroup: 1000
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              env:
+                # Lab host gateway: http://192.168.124.1:8000
+                # In-cluster Service: http://app-chapeau.agent-lab.svc.cluster.local:8000
+                - name: CONTROL_PLANE_URL
+                  value: "http://192.168.124.1:8000"
+                - name: AGENT_NAME
+                  value: "opencode-sre"
+              command:
+                - /bin/sh
+                - -eu
+                - -c
+                - |
+                  TOKEN="$(cat /var/run/secrets/tokens/agent-trigger-token)"
+                  PAYLOAD='{"prompt":"Morning SRE review: inspect /data/workspace, check test status, and update morning-report.md with any findings.","mode":"auto","continue_session":true}'
+
+                  HTTP_CODE="$(curl -sS -o /tmp/resp.json -w '%{http_code}' \
+                    --max-time 15 \
+                    -X POST "${CONTROL_PLANE_URL}/api/agents/${AGENT_NAME}/message" \
+                    -H "Content-Type: application/json" \
+                    -H "Authorization: Bearer ${TOKEN}" \
+                    -d "${PAYLOAD}")"
+
+                  echo "Control Plane HTTP ${HTTP_CODE}: $(cat /tmp/resp.json)"
+                  # 200 = dispatched; 409 = agent already working (treat as non-fatal idempotent skip)
+                  if [ "${HTTP_CODE}" -ne 200 ] && [ "${HTTP_CODE}" -ne 409 ]; then
+                    exit 1
+                  fi
+              volumeMounts:
+                - name: trigger-token
+                  mountPath: /var/run/secrets/tokens
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: trigger-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: agent-trigger-token
+                      # Minimum allowed by Kubernetes is 600s (10 minutes)
+                      expirationSeconds: 600
+                      audience: "agent-control-plane"
+            - name: tmp
+              emptyDir: {}

@@ -1,5 +1,10 @@
 # Labs Durable Execution — Restate & Architecture Hexagonale
 
+> [!NOTE]
+> **Looking for the Kubernetes + OpenCode v2 + Longhorn RWOP platform from the Medium article?**
+> That implementation lives in **[`../k8s-opencode/`](../k8s-opencode/)** (with its [YAML & Triggers Reference](../k8s-opencode/agent-platform-lab/docs/YAML_REFERENCE.md)).
+> This `durable-workflow/` directory is an **earlier comparative prototype** exploring an alternative pattern based on a Durable Execution engine (Restate + custom Python SDK).
+
 Ce répertoire regroupe les spécifications et les deux implémentations de référence basées sur un moteur de *Durable Execution* (**Restate**), où la logique de l'agent est développée en Python à l'aide d'un SDK.
 
 ---
